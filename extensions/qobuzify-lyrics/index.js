@@ -50,6 +50,10 @@ function mapTrack(qt) {
   // Fetch just the ISRC in the background (the server keys some lyrics by it) and re-emit so the proxy
   // re-resolves with it. NOTHING is resolved locally - the Spotify id is derived server-side from this ISRC,
   // so the client never touches Spotify (or any upstream) directly.
+  // The live resolve can briefly wait on this (resolveLyrics, ISRC_WAIT_MS) so the first request already
+  // carries the ISRC instead of going out without it and needing a second one.
+  var isrcDone, isrcMeta = curMeta;
+  _isrcWait = { meta: isrcMeta, p: new Promise(function (r) { isrcDone = r; }) };
   Q.api("track/get?track_id=" + qt.id).then(function (tr) {
     // Stale-response guard: if the track changed again since this fired, curMeta.name no longer equals
     // the title we committed for this id, so this response is for an old song - drop it.
@@ -75,11 +79,14 @@ function mapTrack(qt) {
       ownOnTrackChange();
       return;
     }
-    if (tr.isrc) {
+    if (tr.isrc && curMeta === isrcMeta) {
       curMeta.isrc = tr.isrc;
-      if (!curLyrics) emit("songchange", { data: playerData() }); // retry lyrics now that we have the ISRC
+      // The old "retry with the ISRC" here emitted songchange, which nothing that resolves lyrics listens
+      // to. Re-resolve for real, but only when a request already went out WITHOUT the ISRC and what it got
+      // was nothing or line-level (see ownIsrcArrived). A resolve still waiting on this picks it up itself.
+      ownIsrcArrived(isrcMeta);
     }
-  }).catch(function () {});
+  }).catch(function () {}).then(function () { isrcDone(); if (_isrcWait && _isrcWait.meta === isrcMeta) _isrcWait = null; });
 }
 
 // Resolve a track straight from the API by id, for when the player bar gives us NO title to scrape.
@@ -217,7 +224,55 @@ var CACHE_VER = 13; // bumped 2026-08-01: purge caches that predate ISRC-stamped
 var LS_KEY = "qz-lyr-cache";
 var lsCache = {};
 var _cacheDirty = false, _cacheLastFlush = 0;
-try { var _raw = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); if (_raw && _raw.ver === CACHE_VER) lsCache = _raw.songs || {}; } catch (e) {}
+// Entries expire CACHE_TTL_MS after they were stored (`at`; `t` is last-USED, for LRU eviction only), so a
+// server-side correction reaches a client that already holds the old sheet. An expired entry is not thrown
+// away up front: it is re-asked from the server and kept as the fallback if the server can't be reached or
+// comes back empty (see resolveLyrics). _srvLyrVer is the last lyrics version the server reported (`ver` on a
+// v1 response, if it ever sends one); an entry stamped with a different version is treated as expired too.
+var CACHE_TTL_MS = 14 * 24 * 3600 * 1000;
+var _srvLyrVer = null;
+try { var _raw = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); if (_raw && _raw.ver === CACHE_VER) { lsCache = _raw.songs || {}; if (_raw.sv != null) _srvLyrVer = _raw.sv; } } catch (e) {}
+function noteServerVer(pr) {
+  if (!pr || (typeof pr.ver !== "number" && typeof pr.ver !== "string")) return;
+  if (_srvLyrVer !== pr.ver) { _srvLyrVer = pr.ver; _cacheDirty = true; }
+}
+function cacheEntry(ly, src, isrc, pin) {
+  var now = Date.now(), e = { ly: ly, src: src || null, isrc: isrc || null, t: now, at: now };
+  if (_srvLyrVer != null) e.v = _srvLyrVer;
+  if (pin) e.pin = 1; // the user's own "Wrong lyrics?" pick: kept whatever its sync type
+  return e;
+}
+function cacheExpired(e) {
+  if (!e) return true;
+  if (!e.at) e.at = e.t || 0; // pre-TTL entry: freeze its age at the last use, then let it age out normally
+  if (_srvLyrVer != null && e.v != null && e.v !== _srvLyrVer) return true;
+  return Date.now() - e.at > CACHE_TTL_MS;
+}
+// ---- "Wrong lyrics?" memory: sources this user rejected, per track, persisted --------------------------
+// The server only knows a rejection for the request that made it; without this the next play (or a cache
+// expiry) asked for the shared sheet and got the rejected one straight back. Codenames only (that is all the
+// client is ever told), sent as exclude= on later plays and with served= on the next refetch. Bounded: at
+// most REJ_MAX_TRACKS tracks (least-recently-touched dropped) and REJ_MAX_PER sources each.
+var LS_REJ = "qz-lyr-rejected", REJ_MAX_TRACKS = 200, REJ_MAX_PER = 8;
+var _rej = {};
+try { var _rr = JSON.parse(localStorage.getItem(LS_REJ) || "{}"); if (_rr && _rr.v === 1 && _rr.t && typeof _rr.t === "object") _rej = _rr.t; } catch (e) {}
+function rejOf(key) { var e = _rej[key]; return e && Array.isArray(e.s) ? e.s : []; }
+function rejAdd(key, src) {
+  if (!key || !src || src === "Qobuzify") return; // "Qobuzify" = the server's unmapped fallback, names nothing
+  var s = rejOf(key).filter(function (x) { return x !== src; });
+  s.push(src); if (s.length > REJ_MAX_PER) s = s.slice(-REJ_MAX_PER);
+  _rej[key] = { s: s, t: Date.now() };
+  var ks = Object.keys(_rej);
+  if (ks.length > REJ_MAX_TRACKS) { ks.sort(function (a, b) { return (_rej[a].t || 0) - (_rej[b].t || 0); }); for (var i = 0; i < ks.length - REJ_MAX_TRACKS; i++) delete _rej[ks[i]]; }
+  try { localStorage.setItem(LS_REJ, JSON.stringify({ v: 1, t: _rej })); } catch (e) {}
+}
+// "&exclude=a,b" for a request about this track (plus `also`, the source being rejected right now), or "".
+// A server that predates exclude= on this route ignores it.
+function rejParam(key, also) {
+  var s = rejOf(key).slice();
+  if (also && also !== "Qobuzify" && s.indexOf(also) < 0) s.push(also);
+  return s.length ? "&exclude=" + encodeURIComponent(s.join(",")) : "";
+}
 function lyrKey(track) {
   var k = ((track && track.name) || "") + "|" + ((track && track.artist) || "");
   var f = (track && track.feats) || [];
@@ -228,9 +283,9 @@ function saveCache() {
   try {
     var ks = Object.keys(lsCache);
     if (ks.length > 120) { ks.sort(function (a, b) { return (lsCache[a].t || 0) - (lsCache[b].t || 0); }); for (var i = 0; i < ks.length - 120; i++) delete lsCache[ks[i]]; }
-    localStorage.setItem(LS_KEY, JSON.stringify({ ver: CACHE_VER, songs: lsCache }));
+    localStorage.setItem(LS_KEY, JSON.stringify({ ver: CACHE_VER, sv: _srvLyrVer, songs: lsCache }));
   } catch (e) { // quota blown - halve and retry once
-    try { var k2 = Object.keys(lsCache).sort(function (a, b) { return (lsCache[a].t || 0) - (lsCache[b].t || 0); }); for (var j = 0; j < Math.ceil(k2.length / 2); j++) delete lsCache[k2[j]]; localStorage.setItem(LS_KEY, JSON.stringify({ ver: CACHE_VER, songs: lsCache })); } catch (_) {}
+    try { var k2 = Object.keys(lsCache).sort(function (a, b) { return (lsCache[a].t || 0) - (lsCache[b].t || 0); }); for (var j = 0; j < Math.ceil(k2.length / 2); j++) delete lsCache[k2[j]]; localStorage.setItem(LS_KEY, JSON.stringify({ ver: CACHE_VER, sv: _srvLyrVer, songs: lsCache })); } catch (_) {}
   }
 }
 // Debounced cache persistence: writers mark dirty, the tick coalesces into one saveCache() per 5s
@@ -308,20 +363,29 @@ function ownRefetch() {
   if (t.album) u += "&album=" + encodeURIComponent(t.album);
   if (t.durationMs) u += "&durationMs=" + t.durationMs;
   var isrc = t.isrc; if (isrc) u += "&isrc=" + encodeURIComponent(isrc);
+  var key = lyrKey(t);
+  // served = the codename of the sheet actually on screen (the server otherwise rejects whatever its own row
+  // holds, which is not always what it served), exclude = everything this user already turned down for this
+  // track plus that one. Both are extra params an older server simply ignores.
+  var served = curLyricSource || null;
+  if (served) u += "&served=" + encodeURIComponent(served);
+  u += rejParam(key, served);
   // Supersede-safe, exactly like ownRenderCurrent: take a token now; if a track change (or any newer
   // render) bumps _ownReq while this is in flight, the reply is for a song that is no longer up and must
   // not be drawn. It used to render unconditionally, onto whatever track was playing by then.
-  var myReq = ++_ownReq, key = lyrKey(t);
+  var myReq = ++_ownReq;
   function stale() { return myReq !== _ownReq || !curMeta || lyrKey(curMeta) !== key; }
   // Capped like the lyric resolve, so a hung request can't leave the pill on "Fetching…" forever.
   return withTimeout(_origFetch(u).then(function (r) {
     if (r.status === 429) return stale() ? null : "Try again in a moment";
     return r.json().then(function (pr) {
       if (pr && pr.ok && pr.alternative && pr.lyrics) {
-        // mirror resolveLyrics' cache policy: persist word-by-word, drop line-level so it stays re-resolvable.
-        // Keyed on the snapshot t, so this is correct for that song even if the view has moved on.
-        if (pr.lyrics.Type === "Syllable") { lsCache[key] = { ly: pr.lyrics, src: pr.source || curLyricSource, isrc: (t && t.isrc) || null, t: Date.now() }; }
-        else { delete lsCache[key]; }
+        // The user's pick sticks: remember the rejected source, and keep the alternative in the local cache
+        // whatever its sync type. This used to DELETE the entry for a line-level alternative, so the next
+        // play asked the server again and got the rejected sheet straight back. Keyed on the snapshot t, so
+        // this is correct for that song even if the view has moved on.
+        rejAdd(key, served);
+        lsCache[key] = cacheEntry(pr.lyrics, pr.source || curLyricSource, (t && t.isrc) || null, true);
         _cacheDirty = true;
         if (stale()) return null; // superseded: say nothing, draw nothing
         curLyricSource = pr.source || curLyricSource;
@@ -333,7 +397,7 @@ function ownRefetch() {
           r2.render(pr.lyrics);
           r2.start();
         }
-        _ownKey = key; curLyrics = pr.lyrics;
+        _ownKey = key; curLyrics = pr.lyrics; _ownInstr = null;
         ownDecorate();
         return "Switched to a different version";
       }
@@ -360,6 +424,11 @@ function _wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 // What resolveLyrics hands back when the lyrics server could not be reached at all, as opposed to a
 // genuine miss (null). Never cached.
 var LYR_UNREACHABLE = { error: true };
+// What it hands back when the server says the track is an instrumental (a miss with a reason). Never cached.
+var LYR_INSTRUMENTAL = { instrumental: true };
+// ISRC plumbing for the live resolve (C1): _isrcWait = { meta, p } while mapTrack's track/get is in flight for
+// that curMeta; _sentNoIsrc = the last track object whose lyric request went out without an ISRC.
+var ISRC_WAIT_MS = 700, _isrcWait = null, _sentNoIsrc = null;
 function proxyLyrics(track) {
   if (!USE_PROXY || !track || !track.name || !track.artist) return Promise.resolve(null);
   try {
@@ -371,7 +440,12 @@ function proxyLyrics(track) {
     if (fts.length) u += "&feats=" + encodeURIComponent(fts.join(",")); // comma-separated display names (wire contract with the server)
     if (track.album) u += "&album=" + encodeURIComponent(track.album);
     if (track.durationMs) u += "&durationMs=" + track.durationMs;
-    var isrc = (curMeta && curMeta.isrc) || track.isrc; if (isrc) u += "&isrc=" + encodeURIComponent(isrc);
+    // This track's OWN ISRC only. It used to fall back to curMeta's, which after a track change is a
+    // different song's, so a late resolve could pair one recording's ISRC with another's title.
+    var isrc = track.isrc; if (isrc) u += "&isrc=" + encodeURIComponent(isrc);
+    // Remember a request that went out without the ISRC, so ownIsrcArrived knows a re-resolve could help.
+    if (isrc) { if (_sentNoIsrc === track) _sentNoIsrc = null; } else _sentNoIsrc = track;
+    u += rejParam(lyrKey(track)); // sources this user rejected for this track ("Wrong lyrics?"), if any
     // A COLD (uncached) resolve fans out to ~6 upstreams and can take 6-9s server-side; the old 8s single-shot
     // often timed out first, showing "no lyrics" even though the Worker ran to completion and CACHED the result -
     // so skipping away + back (a second request) hit the warm cache. Automate that: on a timeout / transient
@@ -386,6 +460,7 @@ function proxyLyrics(track) {
     var unreachable = 0;
     function attempt(n) {
       return _proxyFetchOnce(u, n === 0 ? 10000 : 8000).then(function (pr) {
+        if (!_proxyFailed(pr)) noteServerVer(pr);
         if (!_proxyRetriable(pr)) return pr;
         if (_proxyFailed(pr) && ++unreachable >= 2) return LYR_UNREACHABLE;
         if (n >= 2) return _proxyFailed(pr) ? LYR_UNREACHABLE : pr;
@@ -413,20 +488,43 @@ function resolveLyrics(track) {
   // with what the entry was stored against, the entry is for a different song: drop it and re-resolve.
   if (hit && hit.isrc && track.isrc && hit.isrc !== track.isrc) { delete lsCache[key]; _cacheDirty = true; hit = null; }
   if (ownViewOpen()) pushAnalysis(track); // fire-and-forget: audio-reactive background data, never gates the lyric render
+  // TTL: a fresh entry is served instantly; an expired one is re-asked below and only kept as the fallback.
+  var old = null;
+  if (hit && hit.ly && cacheExpired(hit)) { old = hit; hit = null; }
   if (hit && hit.ly) { hit.t = Date.now(); if (hit.src) curLyricSource = hit.src; return Promise.resolve(hit.ly); }
-  return proxyLyrics(track).then(function (pr) {
-    if (pr === LYR_UNREACHABLE) return LYR_UNREACHABLE; // distinct from a miss: the caller offers a retry
+  function useOld() { old.t = Date.now(); if (old.src) curLyricSource = old.src; _cacheDirty = true; return old.ly; }
+  // A cold resolve would go out without the ISRC if track/get hasn't answered yet (it fires on the same track
+  // change). Give it a moment, so the first request carries the ISRC; mapTrack writes it into this same
+  // object. If track/get is slower than that, ownIsrcArrived re-resolves once it lands.
+  var pre = (!track.isrc && _isrcWait && _isrcWait.meta === track) ? withTimeout(_isrcWait.p, ISRC_WAIT_MS) : null;
+  return Promise.resolve(pre).then(function () { return proxyLyrics(track); }).then(function (pr) {
+    if (pr === LYR_UNREACHABLE) return old ? useOld() : LYR_UNREACHABLE; // distinct from a miss: the caller offers a retry
     if (pr && pr.ok && pr.hasLyrics && pr.lyrics) {
+      // An older server ignores exclude= and can hand the rejected sheet straight back: keep the user's pick.
+      if (old && old.pin && pr.source && rejOf(key).indexOf(pr.source) >= 0) { old.at = Date.now(); return useOld(); }
       curLyricSource = pr.source || curLyricSource; // codename from the proxy (never the raw source)
       // persist only high-confidence lyrics (the proxy sets pr.cacheable for word-by-word / syllable).
       // line-level results get shown but not cached, so they stay re-resolvable (and can upgrade to
-      // word-by-word on a later play) instead of getting locked into the local cache.
-      if (pr.cacheable) { lsCache[key] = { ly: pr.lyrics, src: curLyricSource, isrc: track.isrc || null, t: Date.now() }; _cacheDirty = true; }
+      // word-by-word on a later play) instead of getting locked into the local cache. The one exception is
+      // the user's own "Wrong lyrics?" pick, which stays pinned whatever its type.
+      var pin = !!(old && old.pin);
+      if (pr.cacheable || pin) { lsCache[key] = cacheEntry(pr.lyrics, curLyricSource, track.isrc, pin); _cacheDirty = true; }
+      else if (old) { delete lsCache[key]; _cacheDirty = true; }
       return pr.lyrics;
     }
-    return null;
-  }).catch(function () { return null; });
+    // A server-confirmed instrumental (v1 negatives carry `instrumental` from the A19 server change; an older
+    // server never sends it, and the plain "no lyrics" path below applies). This also retires an expired entry.
+    if (pr && pr.ok && pr.hasLyrics === false && isInstrumentalFlag(pr.instrumental)) {
+      if (old) { delete lsCache[key]; _cacheDirty = true; }
+      return LYR_INSTRUMENTAL;
+    }
+    // A plain miss on an expired entry: keep what we had. Server negatives have overwritten good rows before
+    // (audit A2), and an empty answer is not worth losing a working sheet over. `at` is not refreshed, so the
+    // next play asks again.
+    return old ? useOld() : null;
+  }).catch(function () { return old ? useOld() : null; });
 }
+function isInstrumentalFlag(v) { return v === true || v === 1 || v === "1" || v === "instrumental"; }
 
 // ---- Prefetch: warm the NEXT queued track's lyrics in the background so they're already cached
 // (instant) when it starts. Read the next play-queue item's trackId -> Qobuz track API for its
@@ -455,8 +553,10 @@ function prefetchNext() {
       if (meta.album) u += "&album=" + encodeURIComponent(meta.album);
       if (meta.durationMs) u += "&durationMs=" + meta.durationMs;
       if (meta.isrc) u += "&isrc=" + encodeURIComponent(meta.isrc);
+      u += rejParam(key); // or the warm-up would cache a sheet this user already rejected
       _origFetch(u).then(function (r) { return r.ok ? r.json() : null; }).then(function (pr) {
-        if (pr && pr.ok && pr.hasLyrics && pr.lyrics && pr.cacheable) { lsCache[key] = { ly: pr.lyrics, src: pr.source || null, isrc: meta.isrc || null, t: Date.now() }; _cacheDirty = true; }
+        noteServerVer(pr);
+        if (pr && pr.ok && pr.hasLyrics && pr.lyrics && pr.cacheable) { lsCache[key] = cacheEntry(pr.lyrics, pr.source, meta.isrc); _cacheDirty = true; }
       }).catch(function () {});
     }).catch(function () {});
   } catch (e) {}
@@ -849,7 +949,16 @@ try {
   document.addEventListener("visibilitychange", function () { if (document.hidden) flushLyricsCache(true); });
 } catch (e) {}
 // --- OUR renderer (QZLyricsRenderer, prepended at build): stable-DOM karaoke, no vendor ---
-var _own = null, _ownKey = null, _ownReq = 0;
+var _own = null, _ownKey = null, _ownReq = 0, _ownInstr = null; // _ownInstr = lyrKey showing "Instrumental"
+// Displayable line count of a lyric object. Static (plain-text) sheets keep their text in `Lines`, not
+// `Content`, so counting Content alone treated every Static result as "no lyrics" (audit C3).
+var _ZW_WS = /[\s\u200B-\u200D\u2060\uFEFF]+/g;
+function lyrLineCount(ly) {
+  if (!ly) return 0;
+  if (ly.Content && ly.Content.length) return ly.Content.length;
+  if (ly.Type === "Static" && Array.isArray(ly.Lines)) return ly.Lines.filter(function (l) { return l && String(l.Text || "").replace(_ZW_WS, ""); }).length;
+  return 0;
+}
 function ownViewOpen() { return !!(container && container.style.display !== "none"); } // onRouteChange sets this on /QzLyrics
 function ownEnsure() {
   if (_own) return _own;
@@ -879,9 +988,10 @@ function ownRenderCurrent() {
   // empty load() the PREVIOUS track's lyric wall keeps rendering (and karaoke-filling against the
   // new clock) under every status below. load({lines:[]}) clears content + resets lineCount to 0
   // (which also un-arms the key===_ownKey early return for the no-lyrics case).
-  if (!curMeta) { if (r.lineCount) { try { r.render({ lines: [] }); } catch (e) {} } curLyrics = null; r.status("Waiting for track…"); ownDecorate(); return; }
+  if (!curMeta) { if (r.lineCount) { try { r.render({ lines: [] }); } catch (e) {} } curLyrics = null; _ownInstr = null; r.status("Waiting for track…"); ownDecorate(); return; }
   var key = lyrKey(curMeta); // feat-aware, so same-name/artist versions re-render instead of replaying
   if (key === _ownKey && r.lineCount) { r.start(); ownDecorate(); return; } // already rendered this track
+  if (key === _ownKey && _ownInstr === key) { r.status("Instrumental"); ownDecorate(); return; } // settled answer, don't re-ask
   // Supersede-safe: each call takes a monotonic token; a resolve that finishes after a NEWER call is
   // dropped. Replaces the old _ownBusy gate, which dropped the incoming track's render while a previous
   // resolve was still in flight - so a fast switch (or the stale-name remap firing a second resolve)
@@ -890,7 +1000,7 @@ function ownRenderCurrent() {
   var myReq = ++_ownReq, snap = curMeta;
   // clear the previous track's lyric wall so only the loading status shows (status() overlays, never clears)
   if (r.lineCount) { try { r.render({ lines: [] }); } catch (e) {} }
-  curLyrics = null;
+  curLyrics = null; _ownInstr = null;
   r.status("Loading lyrics…");
   ownDecorate();
   resolveLyrics(snap).then(function (ly) {
@@ -905,7 +1015,16 @@ function ownRenderCurrent() {
       ownStatusRetry(r, "Lyrics server unreachable");
       return;
     }
-    var n = ly && ly.Content ? ly.Content.length : 0;
+    if (ly === LYR_INSTRUMENTAL) {
+      // The server said why there are no lyrics; say it too instead of the generic miss.
+      ownDiag({ step: "instrumental", curMeta: snap.name + " / " + snap.artist });
+      _ownKey = key; curLyrics = null; _ownInstr = key;
+      try { r.render({ lines: [] }); } catch (x) {}
+      r.status("Instrumental");
+      ownDecorate();
+      return;
+    }
+    var n = lyrLineCount(ly);
     ownDiag({ step: "resolved", curMeta: snap.name + " / " + snap.artist, type: ly && ly.Type, lines: n, viewOpen: ownViewOpen() });
     _ownKey = key; curLyrics = ly;
     // Clear before rendering. Lyra's render() APPENDS to whatever is already mounted rather than
@@ -915,7 +1034,9 @@ function ownRenderCurrent() {
     // below already does this; the success branch was the one path that skipped it.)
     // (The miss copy used to say "No word-by-word lyrics", which read as "line lyrics exist" when there
     // were none at all; line-synced lyrics render through the branch above.)
-    if (n) { try { r.render({ lines: [] }); } catch (x) {} r.render(ly); r.start(); } else { curLyrics = null; try { r.render({ lines: [] }); } catch (x) {} r.status("No lyrics for this track"); }
+    // render() returns Lyra's load() verdict: false if nothing displayable survived (e.g. a sheet that was
+    // only zero-width characters), in which case Lyra has already put up its own "no lyrics" status.
+    if (n) { try { r.render({ lines: [] }); } catch (x) {} if (r.render(ly) === false) curLyrics = null; r.start(); } else { curLyrics = null; try { r.render({ lines: [] }); } catch (x) {} r.status("No lyrics for this track"); }
     ownDecorate();
     try { setLyricServerTag(); } catch (e) {}
   }).catch(function (e) {
@@ -924,6 +1045,33 @@ function ownRenderCurrent() {
     _ownKey = null; curLyrics = null;
     try { r.render({ lines: [] }); ownStatusRetry(r, "Lyrics failed to load"); } catch (x) {}
   });
+}
+// The ISRC landed (mapTrack's track/get) AFTER this track's lyric request already went out without it (C1).
+// Some sheets are only findable by ISRC, so re-resolve, but only when that could help: nothing shown yet
+// (still loading, or a plain miss) or a line-level sheet that might have a word-by-word version. A
+// word-by-word sheet, the user's own "Wrong lyrics?" pick, and a confirmed instrumental are left alone.
+// Both paths take a fresh _ownReq token, so whatever was in flight without the ISRC is dropped, never drawn.
+function ownIsrcArrived(meta) {
+  if (!OWN_RENDERER || !_own || !ownViewOpen() || meta !== curMeta || _sentNoIsrc !== meta) return;
+  var key = lyrKey(meta), ly = curLyrics;
+  if (ly && ly.Type === "Syllable") return;
+  if (_ownInstr === key) return;
+  var hit = lsCache[key]; if (hit && hit.pin) return;
+  if (!ly) { ownRenderCurrent(); return; } // supersedes the in-flight / missed request; lineCount is 0 so it re-resolves
+  // Line-level / Static on screen: ask again quietly and swap ONLY for a word-by-word result, so the view
+  // never flashes to "Loading" and a same-or-worse answer draws nothing (no double render).
+  var r = _own, myReq = ++_ownReq;
+  proxyLyrics(meta).then(function (pr) {
+    if (myReq !== _ownReq || meta !== curMeta || _own !== r || !ownViewOpen()) return;
+    if (!(pr && pr.ok && pr.hasLyrics && pr.lyrics && pr.lyrics.Type === "Syllable")) return;
+    curLyricSource = pr.source || curLyricSource;
+    if (pr.cacheable) { lsCache[key] = cacheEntry(pr.lyrics, curLyricSource, meta.isrc); _cacheDirty = true; }
+    try { r.render({ lines: [] }); } catch (x) {}
+    r.render(pr.lyrics); r.start();
+    _ownKey = key; curLyrics = pr.lyrics; _ownInstr = null;
+    ownDecorate();
+    try { setLyricServerTag(); } catch (e) {}
+  }).catch(function () {});
 }
 // Status line with a Try again button under it. Lyra's status() is text only, so the button is appended
 // into its status element: status() rewrites that element's text on the next message and removes it on
@@ -971,7 +1119,7 @@ function lycOffsetText(ms) {
   return s + "s " + (ms > 0 ? "earlier" : "later");
 }
 function lycSourceText() {
-  var ly = curLyrics; if (!ly || !ly.Content || !ly.Content.length) return "";
+  var ly = curLyrics; if (!lyrLineCount(ly)) return "";
   return ly.Type === "Syllable" ? "Word-by-word" : ly.Type === "Static" ? "Not synced" : "Line-synced";
 }
 var LYC_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
