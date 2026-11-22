@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/zbq/zbq-logo.svg" type="image/svg+xml" />
+<title>Report a ZBQ bug</title>
+<meta name="description" content="Something broken in ZBQ? Tell us here. No account needed." />
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<style>
+@font-face {
+  font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap;
+  src: url("/fonts/Inter.var.woff2") format("woff2");
+}
+:root {
+  --ink: #0c0c0e; --ink-2: #141417; --amber: #e7b24a; --amber-2: #f3c86a;
+  --paper: #f4f2ee; --muted: #aba69c; --faint: #77736b; --hair: rgba(244,242,238,.12);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 48px 20px;
+  background: var(--ink); color: var(--paper);
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased;
+}
+.card { width: 100%; max-width: 600px; }
+.mark { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--paper); }
+.mark img { width: 40px; height: 40px; }
+.mark span { font-size: 22px; font-weight: 700; letter-spacing: -.3px; }
+h1 { font-size: 34px; letter-spacing: -.8px; line-height: 1.1; margin: 26px 0 10px; }
+.lead { color: var(--muted); font-size: 16px; line-height: 1.6; }
+.beta {
+  margin: 20px 0 6px; padding: 14px 16px; border-radius: 12px;
+  background: rgba(231,178,74,.10); border: 1px solid rgba(231,178,74,.35); color: var(--paper); font-size: 15px; line-height: 1.55;
+}
+.beta b { color: var(--amber); }
+label { display: block; font-size: 14px; font-weight: 600; color: var(--paper); margin: 20px 0 7px; }
+.opt { color: var(--faint); font-weight: 400; }
+.hint { font-size: 13px; color: var(--faint); margin-top: 6px; line-height: 1.5; }
+input, textarea, select {
+  width: 100%; font: inherit; font-size: 15px; color: var(--paper); background: var(--ink-2);
+  border: 1px solid var(--hair); border-radius: 10px; padding: 11px 13px; outline: none;
+}
+input:focus, textarea:focus, select:focus { border-color: rgba(231,178,74,.7); }
+textarea { min-height: 150px; resize: vertical; line-height: 1.55; }
+select { appearance: none; cursor: pointer; }
+option { background: #17171a; color: var(--paper); }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.row label { margin-top: 20px; }
+.contact-row { display: flex; gap: 8px; }
+.contact-row select { flex: 0 0 160px; }
+.contact-row input { flex: 1; min-width: 0; }
+.cf-turnstile { margin: 22px 0 2px; }
+#btn {
+  width: 100%; margin-top: 16px; appearance: none; border: 0; border-radius: 11px; padding: 14px;
+  font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; color: #17130a; background: var(--amber);
+}
+#btn:hover:not(:disabled) { background: var(--amber-2); }
+#btn:disabled { opacity: .45; cursor: not-allowed; }
+.msg { margin-top: 14px; font-size: 15px; line-height: 1.5; min-height: 20px; }
+.msg.ok { color: #6fcf8f; }
+.msg.err { color: #f08a7e; }
+a { color: var(--amber-2); }
+.foot { margin-top: 28px; font-size: 14px; color: var(--faint); line-height: 1.7; }
+@media (max-width: 560px) { .row { grid-template-columns: 1fr; } .contact-row select { flex-basis: 130px; } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <a class="mark" href="/zbq"><img src="/zbq/zbq-logo.svg" alt="" /><span>ZBQ</span></a>
+    <h1>Report a bug</h1>
+    <p class="lead">Something broken, odd or missing in ZBQ? Tell us what happened. No account needed.</p>
+    <div class="beta"><b>ZBQ is in beta.</b> Bugs are expected at this stage, and every report helps fix them. The more
+      specific you are, the faster it gets fixed.</div>
+
+    <form id="form" autocomplete="off">
+      <label for="type">Type</label>
+      <select id="type">
+        <option value="bug">Bug (something is broken)</option>
+        <option value="feature">Feature request</option>
+        <option value="question">Question</option>
+      </select>
+
+      <label for="title">Summary</label>
+      <input id="title" maxlength="190" placeholder="One line: what's wrong?" />
+
+      <label for="body">What happened?</label>
+      <textarea id="body" maxlength="7500" placeholder="What did you do, what happened, and what did you expect instead? Steps to reproduce help a lot."></textarea>
+
+      <div class="row">
+        <div>
+          <label for="version">ZBQ version</label>
+          <input id="version" maxlength="40" placeholder="0.1.0" />
+        </div>
+        <div>
+          <label for="distro">Linux distribution</label>
+          <input id="distro" maxlength="80" placeholder="e.g. Ubuntu 24.04, Fedora 41, Arch" />
+        </div>
+      </div>
+
+      <label for="audio">Audio output <span class="opt">(optional)</span></label>
+      <input id="audio" maxlength="120" placeholder="Your DAC or headphones, and PipeWire or ALSA if you know" />
+
+      <label for="link">Log link <span class="opt">(optional)</span></label>
+      <input id="link" maxlength="300" placeholder="https://..." />
+      <p class="hint">In ZBQ: Settings, Developer, View logs, then Upload (public), and paste the link here. Logs make most bugs much quicker to find.</p>
+
+      <label for="contactVia">Contact <span class="opt">(optional, only if you'd like a reply)</span></label>
+      <div class="contact-row">
+        <select id="contactVia" aria-label="Contact method">
+          <option value="">No reply needed</option>
+          <option value="email">Email</option>
+          <option value="discord">Discord</option>
+        </select>
+        <input id="contact" maxlength="120" placeholder="you@email.com or Discord username" autocomplete="off" />
+      </div>
+
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAADvjsQ0A87l19nvH" data-callback="onSolved" data-expired-callback="onExpired" data-theme="dark"></div>
+      <button id="btn" type="submit" disabled>Send report</button>
+      <div id="msg" class="msg"></div>
+    </form>
+
+    <p class="foot">Prefer GitHub? <a href="https://github.com/matthewprince/zbq/issues/new?template=bug_report.yml">Open an issue there</a>.
+      <br />Back to <a href="/zbq">ZBQ</a>.</p>
+  </div>
+
+  <script>
+    var API = "https://api.qobuzify.app";
+    var token = null;
+    var btn = document.getElementById("btn");
+    function q(k) { try { return new URLSearchParams(location.search).get(k) || ""; } catch (e) { return ""; } }
+    function msg(t, c) { var m = document.getElementById("msg"); m.textContent = t; m.className = "msg " + (c || ""); }
+    function val(id) { return document.getElementById(id).value.trim(); }
+
+    // ZBQ can pass its version in the link (?v=0.1.0).
+    if (q("v")) document.getElementById("version").value = q("v").slice(0, 40);
+
+    var cVia = document.getElementById("contactVia"), cIn = document.getElementById("contact");
+    cVia.addEventListener("change", function () {
+      cIn.placeholder = cVia.value === "email" ? "you@email.com" : cVia.value === "discord" ? "your Discord username" : "you@email.com or Discord username";
+      cIn.type = cVia.value === "email" ? "email" : "text";
+    });
+
+    window.onSolved = function (t) { token = t; btn.disabled = false; };
+    window.onExpired = function () { token = null; btn.disabled = true; };
+
+    document.getElementById("form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!token) { msg("Please complete the human check.", "err"); return; }
+      var summary = val("title"), body = val("body");
+      if (!summary && !body) { msg("Please add a summary or what happened.", "err"); return; }
+      var contact = cIn.value.trim();
+      var contactVia = cVia.value || (contact ? (/@/.test(contact) ? "email" : "discord") : "");
+      if (contactVia === "email" && contact && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contact)) { msg("That email doesn't look right. Fix it, or switch to Discord.", "err"); return; }
+      var meta = { app: "zbq", type: document.getElementById("type").value, v: val("version"), distro: val("distro"),
+                   audio: val("audio"), ua: navigator.userAgent };
+      if (val("link")) meta.link = val("link");
+      if (contact) { meta.contact = contact; meta.contactVia = contactVia; }
+      btn.disabled = true; msg("Sending...", "");
+      fetch(API + "/v1/report", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: token, title: "[ZBQ] " + (summary || "(no summary)"), body: body, meta: meta })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.ok) {
+            msg("Thank you. Your report was received (#" + j.id + ").", "ok");
+            document.getElementById("form").reset();
+          } else {
+            msg("Could not send: " + ((j && j.error) || "unknown") + ".", "err");
+            btn.disabled = false; try { turnstile.reset(); } catch (e) {} token = null;
+          }
+        })
+        .catch(function () { msg("Network error, please try again.", "err"); btn.disabled = false; });
+    });
+  </script>
+</body>
+</html>

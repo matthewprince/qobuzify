@@ -95,6 +95,8 @@ export default function App() {
             {/* Android is a separate page rather than an anchor on this one, and it needs to be reachable
                 without scrolling to the download card to find it. */}
             <a href="/android">Android</a>
+            {/* ZBQ is a separate app (a Linux player for Qobuz) from the same maker, on its own page. */}
+            <a href="/zbq">ZBQ</a>
             <a href="/docs/">Docs</a>
             <a href="https://api.qobuzify.app">API</a>
             <a href={GITHUB} target="_blank" rel="noopener">GitHub</a>

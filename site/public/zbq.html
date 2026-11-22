@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/zbq/zbq-logo.svg" type="image/svg+xml" />
+<title>ZBQ: bit-perfect Qobuz on Linux</title>
+<meta name="description" content="ZBQ is a desktop music player for Linux. It plays your Qobuz subscription bit-perfect and gapless, next to your own music and your media servers. Free and open source." />
+<meta name="theme-color" content="#0c0c0e" />
+<meta property="og:title" content="ZBQ: bit-perfect Qobuz on Linux" />
+<meta property="og:description" content="A desktop music player for Linux: your Qobuz subscription bit-perfect and gapless, next to your own music and your media servers." />
+<meta property="og:image" content="https://qobuzify.app/zbq/zbq-window-1200.webp" />
+<style>
+@font-face {
+  font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap;
+  src: url("/fonts/Inter.var.woff2") format("woff2");
+}
+
+/* ZBQ's own colours, off its logo and its dark app surfaces: a near-black
+   ground, one amber accent (the Z), warm off-white text. */
+:root {
+  --ink:    #0c0c0e;
+  --ink-2:  #141417;
+  --band:   #1b1710;   /* the amber-warmed band */
+  --amber:  #e7b24a;
+  --amber-2:#f3c86a;
+  --paper:  #f4f2ee;
+  --muted:  #aba69c;
+  --faint:  #77736b;
+  --hair:   rgba(244,242,238,.10);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--ink); color: var(--paper);
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px; line-height: 1.65; -webkit-font-smoothing: antialiased;
+}
+a { color: var(--paper); text-underline-offset: 3px; }
+a:hover { color: var(--amber-2); }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 6px; }
+
+.col { width: min(1120px, 100% - 40px); margin: 0 auto; }
+
+/* ---- top bar */
+.top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+.top .home { display: inline-flex; align-items: center; opacity: .85; }
+.top .home:hover { opacity: 1; }
+.top .home img { height: 22px; display: block; }
+.top nav { display: flex; gap: 22px; font-size: 14px; }
+.top nav a { color: var(--muted); text-decoration: none; }
+.top nav a:hover { color: var(--paper); }
+
+/* ---- hero */
+.hero { padding: 56px 0 40px; display: grid; grid-template-columns: 1fr; gap: 28px; }
+.mark { display: flex; align-items: center; gap: 14px; }
+.mark img { width: 56px; height: 56px; }
+.mark span { font-size: 30px; font-weight: 700; letter-spacing: -.5px; }
+h1 { font-size: clamp(38px, 6vw, 68px); line-height: 1.04; letter-spacing: -1.6px; font-weight: 700; max-width: 14ch; }
+.lede { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 46ch; }
+.lede strong { color: var(--paper); font-weight: 600; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 6px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 13px 22px; border-radius: 10px; font-weight: 600; font-size: 16px; text-decoration: none;
+}
+.btn.primary { background: var(--amber); color: #17130a; }
+.btn.primary:hover { background: var(--amber-2); color: #17130a; }
+.btn.ghost { border: 1px solid var(--hair); color: var(--paper); }
+.btn.ghost:hover { border-color: rgba(244,242,238,.3); color: var(--paper); }
+.btn svg { width: 18px; height: 18px; fill: currentColor; }
+.fine { font-size: 14px; color: var(--faint); }
+
+/* ---- beta: stated up front, with the bug form one click away */
+.beta {
+  width: min(1120px, 100% - 40px); margin: 0 auto 36px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 28px;
+  padding: 20px 24px; border-radius: 14px;
+  background: rgba(231,178,74,.09); border: 1px solid rgba(231,178,74,.38);
+}
+.beta p { font-size: 16.5px; line-height: 1.55; max-width: 62ch; }
+.beta p b { color: var(--amber); }
+.beta .acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.top nav a.report { color: var(--amber); font-weight: 600; }
+
+/* ---- the screenshot: the real app, no drawn chrome */
+.shot { margin: 8px auto 0; width: min(1400px, 100% - 40px); }
+.shot img {
+  display: block; width: 100%; height: auto; border-radius: 12px;
+  border: 1px solid var(--hair);
+  box-shadow: 0 40px 120px -30px rgba(0,0,0,.9), 0 0 0 1px rgba(0,0,0,.6);
+}
+.shot figcaption { margin-top: 12px; font-size: 14px; color: var(--faint); text-align: center; }
+
+/* ---- what you get */
+section { padding: 88px 0; }
+h2 { font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.8px; line-height: 1.12; margin-bottom: 14px; }
+.sub { color: var(--muted); max-width: 60ch; margin-bottom: 40px; font-size: 17px; }
+.detail { margin: 0 0 40px; }
+.detail img { display: block; width: 100%; max-width: 1120px; height: auto; border-radius: 10px; border: 1px solid var(--hair); background: #0a0a0a; }
+.detail figcaption { margin-top: 10px; font-size: 14px; color: var(--faint); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.card {
+  background: var(--ink-2); border: 1px solid var(--hair); border-radius: 14px; padding: 26px 26px 24px;
+}
+.card h3 { font-size: 19px; letter-spacing: -.2px; margin-bottom: 8px; }
+.card p { color: var(--muted); font-size: 15.5px; }
+.card .hl { color: var(--amber); }
+
+/* ---- the warm band: how Qobuz is played */
+.band { background: var(--band); border-top: 1px solid rgba(231,178,74,.18); border-bottom: 1px solid rgba(231,178,74,.18); }
+.band .two { display: grid; grid-template-columns: 1fr; gap: 32px; }
+.band ul { list-style: none; display: grid; gap: 14px; }
+.band li { padding-left: 30px; position: relative; color: var(--paper); }
+.band li::before {
+  content: ""; position: absolute; left: 0; top: .45em; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--amber);
+}
+.band li span { color: var(--muted); }
+.band .no { margin-top: 22px; font-size: 15px; color: var(--muted); }
+
+/* ---- install */
+.steps { counter-reset: s; display: grid; gap: 16px; max-width: 760px; }
+.steps li { list-style: none; display: grid; grid-template-columns: 34px 1fr; gap: 14px; align-items: start; }
+.steps li::before {
+  counter-increment: s; content: counter(s);
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--ink-2); border: 1px solid var(--hair); font-weight: 700; font-size: 15px; color: var(--amber);
+}
+pre, code { font-family: var(--mono); }
+pre {
+  margin-top: 10px; background: #08080a; border: 1px solid var(--hair); border-radius: 10px;
+  padding: 14px 16px; font-size: 14px; overflow-x: auto; color: #e9e5dc;
+}
+.req { margin-top: 44px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.req div { border-left: 2px solid var(--amber); padding: 4px 0 4px 16px; }
+.req b { display: block; font-weight: 600; margin-bottom: 2px; }
+.req span { color: var(--muted); font-size: 15px; }
+
+/* ---- credits / foot */
+.credits { padding: 64px 0 80px; border-top: 1px solid var(--hair); color: var(--muted); font-size: 15px; }
+.credits p + p { margin-top: 12px; }
+.credits .links { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 22px; }
+
+@media (min-width: 920px) {
+  .hero { grid-template-columns: 1.1fr .9fr; align-items: end; gap: 48px; padding-top: 72px; }
+  .hero .right { padding-bottom: 8px; }
+  .band .two { grid-template-columns: .9fr 1.1fr; gap: 64px; }
+}
+</style>
+</head>
+<body>
+
+<header class="col top">
+  <a class="home" href="/" aria-label="Qobuzify home"><img src="/qobuzify-wordmark.svg" alt="Qobuzify" /></a>
+  <nav>
+    <a href="#install">Install</a>
+    <a href="https://github.com/matthewprince/zbq">GitHub</a>
+    <a class="report" href="/zbq/report">Report a bug</a>
+  </nav>
+</header>
+
+<main>
+  <div class="col hero">
+    <div class="left">
+      <div class="mark"><img src="/zbq/zbq-logo.svg" alt="" /><span>ZBQ</span></div>
+      <h1 style="margin-top:22px">Bit-perfect Qobuz on Linux.</h1>
+    </div>
+    <div class="right">
+      <p class="lede">
+        ZBQ is a desktop music player for Linux. It plays your <strong>Qobuz</strong> subscription
+        <strong>bit-perfect and gapless</strong>, right next to your own music and your Plex, Jellyfin or
+        Subsonic server.
+      </p>
+      <div class="cta" style="margin-top:24px">
+        <a class="btn primary" href="https://github.com/matthewprince/zbq/releases/download/v0.1.0/ZBQ-0.1.0-x86_64.AppImage">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM5 19h14v2H5z"/></svg>
+          Download for Linux
+        </a>
+        <a class="btn ghost" href="https://github.com/matthewprince/zbq">Source on GitHub</a>
+      </div>
+      <p class="fine" style="margin-top:14px">Version 0.1 beta &middot; AppImage, 64-bit &middot; free and open source (MIT)</p>
+    </div>
+  </div>
+
+  <div class="beta" role="note">
+    <p><b>ZBQ is in beta.</b> It's new, so expect bugs and the odd rough edge. If anything goes wrong, please
+    tell us: it takes a minute, needs no account, and every report gets read.</p>
+    <div class="acts">
+      <a class="btn primary" href="/zbq/report">Report a bug</a>
+      <a class="btn ghost" href="https://github.com/matthewprince/zbq/issues/new?template=bug_report.yml">Open a GitHub issue</a>
+    </div>
+  </div>
+
+  <figure class="shot">
+    <img src="/zbq/zbq-window.webp" srcset="/zbq/zbq-window-1200.webp 1200w, /zbq/zbq-window.webp 2000w"
+         sizes="(min-width: 1440px) 1400px, 100vw" width="2000" height="1056"
+         alt="ZBQ's Discover page, with a Fleetwood Mac track playing at 24-bit / 96 kHz, bit-perfect" />
+    <figcaption>The real app: Discover, with a 24-bit / 96 kHz track playing bit-perfect.</figcaption>
+  </figure>
+
+  <section class="col">
+    <h2>Everything in one player.</h2>
+    <p class="sub">Qobuz and your own collection share one library, one queue and one bit-perfect output.</p>
+    <figure class="detail">
+      <img src="/zbq/zbq-playerbar.webp" width="1120" height="86"
+           alt="ZBQ's player bar: Dreams (2001 Remaster) by Fleetwood Mac, playing at 24-bit / 96 kHz, bit-perfect" />
+      <figcaption>The player bar: what's playing, its exact format, and whether it reaches your DAC bit-perfect.</figcaption>
+    </figure>
+    <div class="grid">
+      <div class="card">
+        <h3>Bit-perfect, gapless Qobuz</h3>
+        <p>Every track plays at its own sample rate, sample for sample, and albums play through with
+        <span class="hl">no gap</span> between tracks.</p>
+      </div>
+      <div class="card">
+        <h3>You can see what you hear</h3>
+        <p>The player shows the exact format reaching your DAC, like <span class="hl">24-bit / 96 kHz</span>,
+        and whether it got there bit-perfect.</p>
+      </div>
+      <div class="card">
+        <h3>Lyrics, word by word</h3>
+        <p>Synced lyrics from Qobuzify, lit up as each word is sung. If a sheet is off, one click finds
+        another version.</p>
+      </div>
+      <div class="card">
+        <h3>Your own music too</h3>
+        <p>Local files including DSD and SACD, CD ripping, and your Plex, Jellyfin or Subsonic server, all
+        in the same queue as Qobuz.</p>
+      </div>
+      <div class="card">
+        <h3>Easy on your hardware</h3>
+        <p>ZBQ never pushes your DAC to a rate it can't play. It picks the nearest one it can and tells you
+        it's no longer bit-perfect.</p>
+      </div>
+      <div class="card">
+        <h3>Scrobbling and presence</h3>
+        <p>Last.fm and ListenBrainz scrobbling, and Discord shows what you're listening to.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="col two">
+      <div>
+        <h2>Plays Qobuz the way Qobuz plays it.</h2>
+        <p class="sub" style="margin-bottom:0">ZBQ is built on Qobuz's own web player, so Qobuz's own code
+        does all of the streaming.</p>
+      </div>
+      <div>
+        <ul>
+          <li>You sign in on Qobuz's own page. <span>ZBQ never asks for your password.</span></li>
+          <li>Qobuz's own player streams every track. <span>ZBQ never holds a key or a stream link.</span></li>
+          <li>Nothing is downloaded or stored. <span>The music never leaves the player that streams it.</span></li>
+        </ul>
+        <p class="no">Not in ZBQ: offline downloads, Qobuz Connect and casting Qobuz tracks. Your purchases
+        are listed, and you can download them from qobuz.com.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="col" id="install">
+    <h2>Install</h2>
+    <p class="sub">One file, no installer. It runs on most current Linux desktops.</p>
+    <ol class="steps">
+      <li><div>Download <a href="https://github.com/matthewprince/zbq/releases/download/v0.1.0/ZBQ-0.1.0-x86_64.AppImage">ZBQ-0.1.0-x86_64.AppImage</a>.</div></li>
+      <li><div>Make it executable and start it:
+        <pre>chmod +x ZBQ-0.1.0-x86_64.AppImage
+./ZBQ-0.1.0-x86_64.AppImage</pre></div></li>
+      <li><div>Sign in to Qobuz, and play something.</div></li>
+    </ol>
+    <div class="req">
+      <div><b>Linux, 64-bit</b><span>Ubuntu 22.04, Debian 12, Fedora, Arch, or anything newer.</span></div>
+      <div><b>PipeWire</b><span>For bit-perfect playback. Most current desktops already use it.</span></div>
+      <div><b>Firefox</b><span>Yours, or ZBQ downloads Firefox ESR from Mozilla the first time.</span></div>
+      <div><b>A Qobuz subscription</b><span>For Qobuz playback. Your own music needs nothing else.</span></div>
+    </div>
+    <p class="fine" style="margin-top:36px">Check the download with the checksum published next to it:</p>
+    <pre>sha256sum -c ZBQ-0.1.0-x86_64.AppImage.sha256</pre>
+  </section>
+
+  <footer class="col credits">
+    <p>ZBQ is a fork of QBZ, by vicrodh and its contributors, released under the MIT License. It is not
+    affiliated with, endorsed by or certified by Qobuz or the QBZ authors.</p>
+    <p>From the maker of Qobuzify.</p>
+    <div class="links">
+      <a href="/zbq/report">Report a bug</a>
+      <a href="https://github.com/matthewprince/zbq">Source code</a>
+      <a href="https://github.com/matthewprince/zbq/releases">Releases</a>
+      <a href="https://github.com/matthewprince/zbq/blob/main/COMPLIANCE.md">What changed from QBZ, and why</a>
+      <a href="/">Qobuzify</a>
+    </div>
+  </footer>
+</main>
+
+</body>
+</html>
