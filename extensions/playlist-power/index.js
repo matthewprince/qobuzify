@@ -270,7 +270,7 @@ function renderPill() {
   }
   var pos = positionText();
   pillEl.title = (pos ? pos + " — " : "") + "in " + ctx.name + " (click for options)";
-  pillEl.innerHTML = LIST_ICON + '<span class="qz-pp-pilltxt">' + (pos ? '<span class="qz-pp-pos">' + pos + '</span> ' : '') + '<span class="qz-pp-in">in ' + esc(ctx.name) + '</span></span>';
+  pillEl.innerHTML = LIST_ICON + '<span class="qz-pp-pilltxt">' + (pos ? '<span class="qz-pp-pos">' + pos + '</span> ' : '') + '<span class="qz-pp-src">in ' + esc(ctx.name) + '</span></span>';
   if (!pillSlot) pillSlot = Q.playerSlot({ id: "playlist-power-ctx", zone: "right", order: 12, el: pillEl });
 }
 
@@ -415,7 +415,7 @@ Q.css(CSS_ID, [
   ".qz-pp-pill svg{width:15px;height:15px;flex:0 0 auto;color:var(--qz-accent,#3DA8FE);}",
   ".qz-pp-pilltxt{display:inline-flex;align-items:baseline;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
   ".qz-pp-pos{font-weight:700;font-variant-numeric:tabular-nums;}",
-  ".qz-pp-in{overflow:hidden;text-overflow:ellipsis;max-width:150px;opacity:.7;}",
+  ".qz-pp-src{overflow:hidden;text-overflow:ellipsis;max-width:150px;opacity:.7;}",
   // --- pill menu ---
   ".qz-pp-menu{position:fixed;z-index:2147483600;min-width:230px;padding:6px;box-sizing:border-box;background:var(--qzu-surface);border:1px solid var(--qzu-line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.35);color:var(--qzu-fg);font-size:13px;}",
   ".qz-pp-mi{padding:9px 11px;border-radius:8px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
