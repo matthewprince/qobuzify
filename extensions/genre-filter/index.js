@@ -279,19 +279,32 @@ function openPop(wrap) {
 var TAG_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2a2 2 0 0 1-.6-1.4V4a1 1 0 0 1 1-1h7.6a2 2 0 0 1 1.4.6l7.8 7.8a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.4" fill="currentColor" stroke="none"/></svg>';
 function onDiscover() { try { return /^\/discover/.test(Q.getState().router.location.pathname || ""); } catch (e) { return false; } }
 function titleHost() {
-  var t = document.querySelector(".ui-section-page-title-001 [class*='ui-block-title'], .ui-section-page-title-001 .typo-main-heading-xl");
-  return (t && t.parentElement) || document.querySelector(".ui-section-page-title-001");
+  var t = document.querySelector("[class*='ui-section-page-title'] [class*='ui-block-title'], [class*='ui-section-page-title'] [class*='typo-main-heading']");
+  return (t && t.parentElement) || document.querySelector("[class*='ui-section-page-title']");
+}
+// Where the button goes. Qobuz 8.3 renamed the title block (ui-section-page-title-001 became
+// ui-section-page-title) and put its own "Filter by genre" control at the right end of the Discover title bar,
+// while the title side now clips its overflow, which would cut the picker off. So: right before Qobuz's own
+// genre control when there is one (the picker then opens leftward), beside the title on older layouts.
+function buttonSpot() {
+  var trigs = document.querySelectorAll("[class*='genres-selector--trigger']");
+  for (var i = 0; i < trigs.length; i++) {
+    var trig = trigs[i];
+    if (trig.parentElement && trig.getBoundingClientRect().width) return { host: trig.parentElement, before: trig, right: true };
+  }
+  var host = titleHost();
+  return host ? { host: host, before: null, right: false } : null;
 }
 function ensureButton() {
   if (!onDiscover()) return;
-  var host = titleHost();
-  if (!host || host.querySelector("." + WRAP)) return;
-  var wrap = document.createElement("span"); wrap.className = WRAP;
+  var spot = buttonSpot();
+  if (!spot || spot.host.querySelector("." + WRAP)) return;
+  var wrap = document.createElement("span"); wrap.className = WRAP + (spot.right ? " qz-gf-right" : "");
   var b = document.createElement("button"); b.type = "button"; b.className = "qz-gf-btn";
   b.innerHTML = TAG_ICON + "<span>Genres</span>";
   b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openPop(wrap); });
   wrap.appendChild(b);
-  host.appendChild(wrap);
+  spot.host.insertBefore(wrap, spot.before);
 }
 
 // clicking a nav tab / search / logo while the overlay is up closes it (a same-route Discover click
@@ -306,6 +319,8 @@ function onDocClick(e) {
 Q.css(CSS_ID, [
   // header pill
   "." + WRAP + "{position:relative;display:inline-flex;margin-left:14px;vertical-align:middle;}",
+  // beside Qobuz's own genre control at the right end of the bar: the flex gap spaces it, the picker opens leftward
+  "." + WRAP + ".qz-gf-right{margin-left:0;}." + WRAP + ".qz-gf-right .qz-gf-pop{left:auto;right:0;}",
   ".qz-gf-btn{display:inline-flex;align-items:center;gap:7px;appearance:none;border:1px solid var(--qz-accent,#3DA8FE);",
   "background:transparent;color:var(--qz-accent,#3DA8FE);font:inherit;font-size:12px;font-weight:700;",
   "padding:5px 11px;border-radius:20px;cursor:pointer;line-height:1;transition:background .15s,color .15s;}",
