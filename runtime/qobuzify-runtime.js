@@ -1159,8 +1159,7 @@
       if (!playerSlots[zone].length) return;
       var c = slotContainer(zone); if (!c) return;
       playerSlots[zone].sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
-      // the "..." overflow button (when present) leads the right zone, so slots line up after it
-      var prev = (zone === "right" && slotMore && slotMore.parentNode === c) ? slotMore : null;
+      var prev = null;
       playerSlots[zone].forEach(function (s) {
         if (s.el.getAttribute("data-qz-slot") !== s.id) s.el.setAttribute("data-qz-slot", s.id);
         // Only (re)insert when actually out of place. Re-appending an in-place, hovered node detaches +
@@ -1190,55 +1189,77 @@
     el.style.visibility = hidden ? "hidden" : "";
     el.style.pointerEvents = hidden ? "none" : "";
   }
+  // The transport's real extent: its visible controls, Shuffle to Repeat. Qobuz 8.3 squeezes .player__action
+  // narrower than its own buttons on a tight bar (measured at a 1440px window: the container ends at 787
+  // while Repeat sits at 804-822), and on a wide one the container runs on to where the settings start, so
+  // the container is no edge either way. Guarding against Previous/Next alone let our right zone start on
+  // top of Repeat, where its "..." covered it (and, with more extensions on, Next too).
+  function transportBox() {
+    var l = Infinity, r = -Infinity;
+    var els = document.querySelectorAll(".player__action [class*='player__action-'], .player__action .pct, .pct-player-prev, .pct-player-next, .pct-shuffle, .pct-repeat");
+    for (var i = 0; i < els.length; i++) {
+      var b = els[i].getBoundingClientRect();
+      if (b.width) { l = Math.min(l, b.left); r = Math.max(r, b.right); }
+    }
+    return isFinite(l) ? { left: l, right: r } : null;
+  }
   function measureSlots() {
-    // paired selectors: bake .pct-* form, web-player (wrapper) .player__action-* form - keyed on the
-    // bake form alone this guard never ran on play.qobuz.com.
-    var prev = document.querySelector(".pct-player-prev, .player__action-previous");
-    var next = document.querySelector(".pct-player-next, .player__action-next");
-    if (!prev && !next) return null;
-    var GAP = 10, any = false;
+    var tb = transportBox();
+    if (!tb) return null;
+    var GAP = 10, MORE_W = 34, hid = { left: false, right: false };
     // Per-button overlap test. visibility:hidden elements still report their real layout rect, so a
     // widened window self-corrects: a button that no longer reaches the transport is shown again. The
-    // set of hidden buttons is exactly those that individually cross the transport edge - no iteration,
-    // no dependence on hide order, and (crucially) no neighbour ever shifts.
-    // A button also counts as hidden when it spills out of its zone's own box: on a narrow window Qobuz
-    // caps the settings cluster's first child with a max-width, and our overflow then sat underneath the
-    // volume control, covered and unclickable.
+    // set of hidden buttons is exactly those that individually cross the transport edge, spill out of
+    // their zone's own box (Qobuz caps the settings cluster's first child with a max-width on a narrow
+    // window) or sit under their zone's "..." - no dependence on hide order, and no neighbour ever shifts.
+    // Both "..." buttons are out of flow for the same reason: showing or hiding one never moves a button.
     var right = document.querySelector(".player__settings > .qz-slot-right");
-    if (right && next) {
-      var nr = next.getBoundingClientRect(), zr = right.getBoundingClientRect();
+    if (right) {
+      var zr = right.getBoundingClientRect();
+      // The zone begins where the settings cluster begins, which on a tight bar is under the transport's
+      // overflowing end: its "..." goes just past the transport instead of at the zone's start.
+      var mr = slotMore.right && slotMore.right.parentNode === right ? slotMore.right : null;
+      if (mr) mr.style.left = Math.round(Math.min(Math.max(0, tb.right + GAP - zr.left), Math.max(0, zr.width - MORE_W))) + "px";
+      var mrr = mr ? mr.getBoundingClientRect() : null;
       [].slice.call(right.children).forEach(function (b) {
-        if (b === slotMore) return;
+        if (b === slotMore.right) return;
         var r = b.getBoundingClientRect();
-        var hide = !!(r.width && (r.left < nr.right + GAP || r.right > zr.right + 1)); // inner (left) edge grows toward transport
-        markSlotHidden(b, hide); if (hide) any = true;
+        var over = !!(r.width && (r.left < tb.right + GAP || r.right > zr.right + 1));
+        if (over) hid.right = true;
+        markSlotHidden(b, over || !!(r.width && mrr && r.right > mrr.left - 2 && r.left < mrr.right + 2));
       });
     }
     var left = document.querySelector(".player__track > .qz-slot-left");
-    if (left && prev) {
-      var pr = prev.getBoundingClientRect(), zl = left.getBoundingClientRect();
+    if (left) {
+      var zl = left.getBoundingClientRect();
+      var ml = slotMore.left && slotMore.left.parentNode === left ? slotMore.left.getBoundingClientRect() : null;
       [].slice.call(left.children).forEach(function (b) {
+        if (b === slotMore.left) return;
         var r = b.getBoundingClientRect();
-        var hide = !!(r.width && (r.right > pr.left - GAP || r.right > zl.right + 1)); // inner (right) edge grows toward transport
-        markSlotHidden(b, hide); if (hide) any = true;
+        var over = !!(r.width && (r.right > tb.left - GAP || r.right > zl.right + 1));
+        if (over) hid.left = true;
+        markSlotHidden(b, over || !!(r.width && ml && r.right > ml.left - 2));
       });
+      // too narrow to hold its own "...": its hidden buttons are listed under the right one instead
+      hid.leftOwn = zl.width >= MORE_W;
     }
-    return any;
+    return hid;
   }
-  // Whatever the guard hides stays reachable from a "..." button at the start of the right zone (the one
-  // spot that is never covered: the zone's far end is what Qobuz's own controls overlap on a narrow
-  // window). It is only present while something is hidden. Adding it can hide more buttons and removing
-  // it only frees space, so the layout settles in one extra pass and never oscillates.
-  var slotMore = null;
-  function moreButton() {
-    if (slotMore) return slotMore;
+  // Whatever the guard hides stays reachable from a "..." in the SAME zone, listing that zone's buttons:
+  // the right one sits just past the transport, the left one at its zone's inner end, where its buttons run
+  // out (one "..." on the right listing buttons that live on the left read as a misplaced menu). Each is
+  // present only while something in its zone is hidden, and both are out of flow: adding one only hides
+  // the buttons under it, so the layout settles in one extra pass and never moves Qobuz's own controls.
+  var slotMore = { left: null, right: null };
+  function moreButton(zone) {
+    if (slotMore[zone]) return slotMore[zone];
     var b = document.createElement("button");
     b.type = "button"; b.className = "qz-pbtn qz-slot-more";
     b.setAttribute("aria-label", "More player controls"); b.title = "More player controls";
     b.setAttribute("aria-haspopup", "menu");
     b.innerHTML = DOTS_SVG;
-    b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openSlotOverflow(b); });
-    slotMore = b;
+    b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openSlotOverflow(b, zone); });
+    slotMore[zone] = b;
     return b;
   }
   // A slot's name in the overflow menu. spec.label wins; otherwise its aria-label / title / text, cut to
@@ -1248,30 +1269,30 @@
     if (n.length > 48) { var cut = n.split(/[:.;]/)[0].trim(); n = cut.length >= 6 && cut.length <= 48 ? cut : n.slice(0, 45).trim() + "..."; }
     return n;
   }
-  function openSlotOverflow(anchor) {
+  function openSlotOverflow(anchor, zone) {
     var items = [];
-    playerSlots.left.concat(playerSlots.right).forEach(function (s) {
+    // the right "..." also lists the left zone's buttons while that zone is too narrow for its own
+    var slots = (zone === "right" && !(slotMore.left && slotMore.left.parentNode)) ? playerSlots.left.concat(playerSlots.right) : playerSlots[zone];
+    slots.forEach(function (s) {
       if (!s.el || !s.el.isConnected || s.el.style.visibility !== "hidden") return;
       // A slot can be one button or a group (seek -10/+10): offer each real button in it.
       var targets = (s.el.matches && s.el.matches("button,[role=button]")) ? [s.el] : [].slice.call(s.el.querySelectorAll("button,[role=button]"));
       if (!targets.length) targets = [s.el];
       targets.forEach(function (t) { items.push({ label: slotName(s, t), onClick: function () { try { t.click(); } catch (e) {} } }); });
     });
-    if (items.length) UI.menu(anchor, items, { align: "right" });
+    if (items.length) UI.menu(anchor, items, { align: zone === "left" ? "left" : "right" });
   }
   function fitPlayerSlots() {
-    var any = measureSlots();
-    if (any == null) return;
-    var more = slotMore && slotMore.parentNode ? slotMore : null;
-    if (any && !more) {
-      var cr = slotContainer("right"); if (!cr) return;
-      cr.insertBefore(moreButton(), cr.firstChild);
-      measureSlots();
-    } else if (!any && more) {
-      more.remove();
-    } else if (more && more.previousElementSibling) {
-      more.parentNode.insertBefore(more, more.parentNode.firstChild); // keep it leading the zone
-    }
+    var hid = measureSlots();
+    if (hid == null) return;
+    var wantLeft = hid.left && hid.leftOwn, wantRight = hid.right || (hid.left && !hid.leftOwn);
+    var changed = false;
+    [["left", wantLeft], ["right", wantRight]].forEach(function (z) {
+      var zone = z[0], want = z[1], b = slotMore[zone], on = !!(b && b.parentNode);
+      if (want && !on) { var c = slotContainer(zone); if (c) { c.appendChild(moreButton(zone)); changed = true; } }
+      else if (!want && on) { b.remove(); changed = true; }
+    });
+    if (changed) measureSlots();
   }
 
   function buildApi() {
@@ -1876,12 +1897,16 @@
     // Measured at a 1600px window: a short album name overflowed 0px, a long one 103px. Letting the slot
     // shrink hands the pressure to the chip (the only child that can give - the icon buttons stay
     // flex:0 0 auto and keep their size) so the chip ellipsizes instead of the timer being shoved out.
-    ".qz-slot-left{display:inline-flex;align-items:center;gap:4px;padding:0 8px;flex:0 1 auto;min-width:0;}",
+    ".qz-slot-left{display:inline-flex;align-items:center;gap:4px;padding:0 8px;flex:0 1 auto;min-width:0;position:relative;}",
+    // the left zone's "..." (fitPlayerSlots): pinned to the zone's inner end, out of flow, over buttons it hid
+    ".qz-slot-left>.qz-slot-more{position:absolute;right:0;top:0;bottom:0;margin:auto 0;}",
+    // the right zone's "..." (fitPlayerSlots): out of flow, placed just past the transport's real end
+    ".qz-slot-right>.qz-slot-more{position:absolute;top:0;bottom:0;margin:auto 0;}",
     // Buttons flow in ascending `order` left-to-right, so the highest-order button sits at the OUTER (right)
     // edge and the lowest nearest the centred transport. Full App Display is pinned outermost and lyrics
     // just inside it (OUTER_SLOTS). fitPlayerSlots drops from the inner edge on narrow windows, so the outer buttons
     // survive longest, and whatever it drops is listed under the "..." button.
-    ".qz-slot-right{display:inline-flex;align-items:center;gap:8px;margin-right:14px;flex:0 0 auto;}",
+    ".qz-slot-right{display:inline-flex;align-items:center;gap:8px;margin-right:14px;flex:0 0 auto;position:relative;}",
     ".qz-pbtn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;appearance:none;border:0;border-radius:9px;",
       "background:transparent;color:color-mix(in srgb,currentColor 82%,transparent);cursor:pointer;transition:background .15s,color .12s,transform .08s;flex:0 0 auto;padding:0;line-height:1;}",
     ".qz-pbtn:focus-visible,.qz-navhist-btn:focus-visible{outline:2px solid color-mix(in srgb,currentColor 75%,transparent);outline-offset:1px;}",
