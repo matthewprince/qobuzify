@@ -318,7 +318,7 @@ function setupThumbar() {
 const net = require("net");
 const { spawn } = require("child_process");
 const qzbp = { proc: null, sock: null, buf: "", reqId: 0, mode: "off", enabled: false, socketPath: null, restarts: 0, restartAt: 0, wantPlaying: false, curUrl: null,
-  srv: null, port: 0, feed: null, token: 0, device: null };
+  srv: null, port: 0, feed: null, next: null, token: 0, device: null, mpvPath: null };
 
 // The web player never hands out a plain stream URL: /file/url returns a segment template whose media
 // segments are encrypted, and the page decrypts them in JS before pushing them into MSE. So the only
@@ -330,8 +330,9 @@ function qzbpFeedServer() {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       const m = /^\/s\/(\d+)/.exec(req.url || "");
-      const f = qzbp.feed;
-      if (!m || !f || String(f.token) !== m[1]) { res.writeHead(404); res.end(); return; }
+      // The playing track's feed, or the next track's when the page has started on it early (see qzbpNextStart).
+      const f = m ? [qzbp.feed, qzbp.next].find((x) => x && String(x.token) === m[1]) : null;
+      if (!f) { res.writeHead(404); res.end(); return; }
       if (f.res) { try { f.res.end(); } catch (_) {} } // mpv reconnected; drop the stale one
       res.writeHead(200, { "Content-Type": "audio/mp4", "Cache-Control": "no-store", "Connection": "close" });
       f.chunks.forEach((c) => { try { res.write(c); } catch (_) {} });
@@ -350,6 +351,7 @@ async function qzbpFeedStart() {
   if (!port) { bpTrace("feedStart FAILED: loopback feed server would not listen"); qzbpEvt({ type: "error", what: "serve" }); return; }
   const prev = qzbp.feed;
   if (prev && prev.res) { try { prev.res.end(); } catch (_) {} }
+  qzbpDropNext(); // a fresh stream replaces everything, a queued next track included
   qzbp.token += 1;
   qzbp.feed = { token: qzbp.token, chunks: [], res: null, done: false, bytes: 0 };
   qzbp.feedStartedAt = Date.now();   // each track gets its own grace window before the watchdog judges it
@@ -360,11 +362,16 @@ async function qzbpFeedStart() {
   mpvLoad(qzbp.curUrl);
   mpvSend(["set_property", "pause", !qzbp.wantPlaying]);
 }
-function qzbpFeedChunk(buf) {
-  const f = qzbp.feed;
+function qzbpFeedChunk(buf, feed) {
+  const f = feed || qzbp.feed;
   if (!f || f.done || !buf || !buf.length) return;
   const b = Buffer.from(buf);
   f.chunks.push(b); f.bytes += b.length;
+  if (f !== qzbp.feed) { // the queued next track: kept and served, judged only once it is the playing one
+    if (!(b.length > 8 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70)) f.mediaBytes = (f.mediaBytes || 0) + b.length;
+    if (f.res) { try { f.res.write(b); } catch (_) {} }
+    return;
+  }
   // Count MEDIA bytes separately. Every track's first chunk is the init segment: a few hundred bytes of
   // ftyp/moov container header carrying zero audio frames. Treating that as "real audio reached the
   // sidecar" meant the header alone declared the feed healthy and permanently disarmed the watchdog below,
@@ -379,6 +386,48 @@ function qzbpFeedChunk(buf) {
   // undemuxable, so every crash-respawn/reconnect on a long hi-res track would kill the stream.
   if (f.bytes > 320 * 1024 * 1024 && f.chunks.length > 1) { const d = f.chunks.splice(1, 1)[0]; if (d) f.bytes -= d.length; }
   if (f.res) { try { f.res.write(b); } catch (_) {} }
+}
+// GAPLESS. Qobuz's web player builds the NEXT track's stream (its own MediaSource) while the current one
+// still plays, and switches only when the current element ends. Those bytes used to be fed into the CURRENT
+// track's stream: mpv played the next song early, then got seeked back when the page switched (or, when they
+// came after the current stream had ended, they were dropped and mpv replayed the previous song under the
+// next one's title). Now they get a feed of their own, queued in mpv's playlist behind the current track
+// (--prefetch-playlist opens it before the current one runs out), so mpv goes straight on into it.
+async function qzbpNextStart(track, fresh) {
+  const port = await qzbpFeedServer();
+  if (!port || !qzbp.feed || !track) return;
+  // `fresh`: the page built the queued track's stream again (a new init), which replaces the first one.
+  if (qzbp.next) { if (qzbp.next.track === track && !fresh) return; qzbpDropNext(); }
+  qzbp.token += 1;
+  qzbp.next = { token: qzbp.token, chunks: [], res: null, done: false, bytes: 0, track, url: "http://127.0.0.1:" + port + "/s/" + qzbp.token };
+  bpTrace("next track queued", { track, url: qzbp.next.url });
+  mpvSend(["loadfile", qzbp.next.url, "append"]);
+}
+function qzbpDropNext() {
+  const n = qzbp.next;
+  if (!n) return;
+  qzbp.next = null;
+  if (n.res) { try { n.res.end(); } catch (_) {} }
+  mpvSend(["playlist-clear"]); // removes every entry but the one playing
+}
+// The page switched to the track queued by qzbpNextStart: it becomes the playing feed. At a natural end mpv
+// finishes what it has of the previous track and moves on by itself (or already has); after a skip it has to
+// go now. Returns false when nothing was queued for that track, so the caller starts it the old way.
+function qzbpPromote(track, skip) {
+  const n = qzbp.next;
+  if (!n || n.track !== track) return false;
+  const prev = qzbp.feed;
+  qzbp.next = null;
+  qzbp.feed = n;
+  qzbp.curUrl = n.url;
+  qzbp.feedStartedAt = Date.now();
+  qzbp.lastPos = { url: n.url, ms: 0 };
+  qzbp.eofReached = false; qzbp.aoReloads = 0;
+  if (prev && !prev.done) { prev.done = true; if (prev.res) { try { prev.res.end(); } catch (_) {} } }
+  if (qzbp.mpvPath !== n.url && skip) mpvSend(["playlist-next", "force"]);
+  bpTrace("next track promoted", { track, skip: !!skip, mpvOnIt: qzbp.mpvPath === n.url });
+  if ((n.mediaBytes || 0) > 0) { n.live = true; qzbp.stalled = false; qzbpEvt({ type: "live" }); }
+  return true;
 }
 
 function mpvBinary() {
@@ -976,7 +1025,7 @@ function qzbpStallCheck() {
 
 function mpvArgs(sockPath, mode) {
   const a = ["--idle=yes", "--no-video", "--no-terminal", "--no-config", "--keep-open=yes",
-    "--input-ipc-server=" + sockPath, "--gapless-audio=weak", "--replaygain=no",
+    "--input-ipc-server=" + sockPath, "--gapless-audio=weak", "--prefetch-playlist=yes", "--replaygain=no",
     // --audio-channels=mono,stereo, NOT plain "stereo". Forcing stereo meant mpv upmixed every MONO track
     // itself, and its upmix scales each sample by 0.7071 (measured with --ao=pcm against an ffmpeg decode:
     // stereo sources bit-identical, a mono source L==R==0.7071*src). The list keeps a mono source mono and a
@@ -1162,6 +1211,8 @@ function qzbpConnect(s) {
   // across a conversion mpv did itself: if the output refuses a rate or format, mpv silently converts and
   // audio-params never mentions it. Watch both and require them to agree.
   mpvSend(["observe_property", 5, "audio-out-params"]);
+  // Which feed mpv is actually on: it moves into a queued next track by itself (see qzbpNextStart).
+  mpvSend(["observe_property", 6, "path"]);
   qzbpEvt({ type: "ready", mode: qzbp.mode });
   s.on("data", (d) => {
     qzbp.buf += d.toString("utf8");
@@ -1175,9 +1226,12 @@ function qzbpConnect(s) {
           const ms = Math.round(m.data * 1000);
           qzbp.lastPosAt = Date.now();
           // URL-bound position memory for the respawn/reconnect restore below. Bound to the URL it was
-          // measured against, or a respawn could seek a NEW track to an OLD track's position.
-          if (qzbp.curUrl) qzbp.lastPos = { url: qzbp.curUrl, ms };
-          qzbpEvt({ type: "position", ms });
+          // measured against (the file mpv is on, which runs ahead of curUrl when it has gone on into a queued
+          // next track), or a respawn could seek a NEW track to an OLD track's position.
+          const posUrl = qzbp.mpvPath || qzbp.curUrl;
+          if (posUrl) qzbp.lastPos = { url: posUrl, ms };
+          // `ahead`: mpv has gone on into the queued next track before the page switched to it.
+          qzbpEvt({ type: "position", ms, ahead: !!(qzbp.next && qzbp.mpvPath === qzbp.next.url) });
         }
         else if (m.name === "audio-params" || m.name === "audio-out-params") {
           if (m.data) {
@@ -1204,6 +1258,7 @@ function qzbpConnect(s) {
           }
         }
         else if (m.name === "core-idle") qzbp.coreIdle = m.data === true; // true = mpv not producing audio (paused/buffering/idle)
+        else if (m.name === "path") qzbp.mpvPath = m.data || null;
         else if (m.name === "eof-reached") {
           qzbp.eofReached = m.data === true;
           if (m.data === true) qzbpEvt({ type: "ended" });
@@ -1216,8 +1271,9 @@ function qzbpConnect(s) {
   s.on("error", () => {});
   // Only clear the live handle when it is still THIS socket: a respawn may already own qzbp.sock.
   // The socket dying while ITS mpv lives on (socket file removed, an IPC error) used to be a dead end:
-  // sock went null, every mpvSend became a silent no-op, and nothing ever reconnected - mpv kept playing whatever it had, deaf to pause/seek/next, until the app
-  // restarted. Kill that mpv so the exit handler's crash ladder respawns it and replays the current URL at
+  // sock went null, every mpvSend became a silent no-op, and nothing ever reconnected - mpv kept playing
+  // whatever it had, deaf to pause/seek/next, until the app restarted. Kill that mpv so the exit handler's
+  // crash ladder respawns it and replays the current URL at
   // its last position. Not on an intentional stop (enabled is already false there) and not when a newer
   // process already owns the slot.
   const owner = qzbp.proc;
@@ -1348,6 +1404,7 @@ function qzbpSpawn(mode) {
         if (qzbp.lastPos && qzbp.lastPos.url === qzbp.curUrl && qzbp.lastPos.ms > 1000) {
           mpvSend(["seek", qzbp.lastPos.ms / 1000, "absolute"]);
         }
+        if (qzbp.next) mpvSend(["loadfile", qzbp.next.url, "append"]); // and the next track queued behind it
         mpvSend(["set_property", "pause", !qzbp.wantPlaying]);
         // A tap feed that was already live is served again from its retained chunks; tell the renderer,
         // whose bpLive was cleared by the mode event, so it re-mutes instead of arming its stall fallback.
@@ -1369,7 +1426,8 @@ function qzbpStop() {
   // session's numbers is exactly the kind of quiet wrongness this whole change is removing.
   qzbp.srcParams = null; qzbp.outParams = null; qzbp.sinkCache = null; qzbp.lastGain = undefined; qzbp.lastParamSig = undefined;
   if (qzbp.feed && qzbp.feed.res) { try { qzbp.feed.res.end(); } catch (_) {} }
-  qzbp.feed = null;
+  if (qzbp.next && qzbp.next.res) { try { qzbp.next.res.end(); } catch (_) {} }
+  qzbp.feed = null; qzbp.next = null; qzbp.mpvPath = null;
   try { if (qzbp.srv) qzbp.srv.close(); } catch (_) {}
   qzbp.srv = null; qzbp.port = 0;
 }
@@ -1436,6 +1494,10 @@ function qzbpCommand(msg) {
       qzbpFeedStart();
       break;
     case "feed": qzbpFeedChunk(msg.data); break;
+    // The page has started on the NEXT track's stream while this one plays (see qzbpNextStart).
+    case "nexttrack": qzbpNextStart(String(msg.track || ""), !!msg.fresh); break;
+    case "feednext": if (qzbp.next && String(msg.track || "") === qzbp.next.track) qzbpFeedChunk(msg.data, qzbp.next); break;
+    case "promote": if (!qzbpPromote(String(msg.track || ""), !!msg.skip)) qzbpEvt({ type: "promotemiss", track: msg.track }); break;
     case "endfeed": if (qzbp.feed) { qzbp.feed.done = true; if (qzbp.feed.res) { try { qzbp.feed.res.end(); } catch (_) {} } } break;
     case "play": qzbp.wantPlaying = true; qzbp.resumedAt = Date.now(); mpvSend(["set_property", "pause", false]); break;
     case "pause": qzbp.wantPlaying = false; mpvSend(["set_property", "pause", true]); break;
@@ -1449,7 +1511,11 @@ function qzbpCommand(msg) {
     case "mute": mpvSend(["set_property", "mute", !!msg.on]); break;
     // Stale params must not outlive the stream they measured (the mpv-side property clear also
     // handles this, but only while the socket is up).
-    case "stop": mpvSend(["stop"]); qzbp.curUrl = null; qzbp.feed = null; qzbp.srcParams = null; qzbp.outParams = null; break;
+    case "stop":
+      mpvSend(["stop"]); // also empties mpv's playlist, a queued next track included
+      if (qzbp.next && qzbp.next.res) { try { qzbp.next.res.end(); } catch (_) {} }
+      qzbp.curUrl = null; qzbp.feed = null; qzbp.next = null; qzbp.srcParams = null; qzbp.outParams = null;
+      break;
     // Volume is still NEVER mapped to mpv's software volume - that multiplies the samples and is exactly
     // what breaks bit-perfect. It goes to the DAC's own hardware mixer instead, so the bits we send stay
     // untouched and the attenuation happens downstream in the device.

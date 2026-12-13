@@ -37,7 +37,23 @@ function setBpEnabled(v) { enabled = !!v; try { G.enabled = !!v; } catch (e) {} 
 
 // Leftovers of the removed direct-stream mode; bit-perfect only ever plays the tapped stream now.
 try { localStorage.removeItem("qz-bitperfect:direct"); localStorage.removeItem("qz-bitperfect:directstats"); } catch (e) {}
-var lastMpvMs = null, lastMpvAt = 0; // most recent mpv position report (zero-anchor guard, ended check)
+var lastMpvMs = null, lastMpvAt = 0; // most recent mpv position report for the current track
+
+// THE position of the audio the user hears, in ms, or null when mpv is not making the sound for the page's
+// current track. Gapless hand-overs let mpv run a little ahead of the muted web element (it goes on into the
+// next track the moment the previous one's samples end, the page only when its element ends), so anything
+// that must line up with the sound, the lyrics above all, reads this before the web clock.
+window.__QZBP_AUDIOPOS__ = function () {
+  try {
+    if (disposed || !enabled || bpStalled || !bpLive || lastMpvMs == null) return null;
+    var tr = curTrack();
+    if (!tr || tr.id == null || String(tr.id) !== lastFeedId) return null;
+    if (!isPlaying()) return lastMpvMs;        // paused: no extrapolation
+    var age = Date.now() - lastMpvAt;
+    if (age < 0 || age > 2000) return null;    // mpv went quiet (stalled/respawning): not authoritative
+    return lastMpvMs + age;
+  } catch (e) { return null; }
+};
 var mode = "off", curRate = 0, curFmt = "";
 var hwRate = 0;      // rate the DAC is actually clocked at, straight from the kernel
 var bpTrue = false;  // every condition below holds, i.e. the DAC gets the file's own samples
@@ -55,6 +71,8 @@ var reassert = 0;   // tick counter for the periodic transport re-send (see sync
 var lastSeekAt = 0;
 var sourceBuffers = [];   // live audio SourceBuffers, for forcing a re-feed on mid-track enable
 var lastFeedId = null;    // store track id the current mpv feed belongs to; guards spurious mid-track re-inits
+var lastDurMs = 0;        // the current track's length as of the last tick (onNewTrack judges skip vs. natural end)
+var holdFor = null, holdSince = 0, HOLD_GIVEUP_MS = 5000; // see HOLD in syncTick
 var endedLatch = false;   // one early-EOF resync per track, so a healthy auto-advance can never loop on it
 var endfeedSent = false;  // tap mode: the feed's clean EOF is announced once per track
 var lastLoadAt = 0;       // when mpv was last handed a file; gates the 'ended' handler off fresh loads
@@ -77,8 +95,26 @@ function isInit(u8) { return u8.length > 8 && u8[4] === 0x66 && u8[5] === 0x74 &
 // Observed exactly that: 41 appendBuffer calls during a track change, zero BP.send, zero BP.feed, mpv
 // idle-active with the DAC held. So the wrapper now dispatches to a GLOBAL that the CURRENT instance owns,
 // and re-init simply re-points it.
-function onSegment(u8) {
+function onSegment(u8, sb) {
   var en = bpEnabled();
+  // GAPLESS. A stream for a track that is neither the one mpv plays nor the one the page shows is the page
+  // preparing the NEXT track (its own MediaSource, built while the current one still plays). It goes to a
+  // feed of its own that mpv queues behind the current track (main: qzbpNextStart), never into the current
+  // one: mixed in, mpv played the next song early and was then seeked back, or (bytes after the current
+  // feed had ended) dropped it and replayed the previous song under the next one's title.
+  var sbTrack = sb && sb.__qzbpTrack ? String(sb.__qzbpTrack) : null;
+  if (en && sbTrack && lastFeedId && sbTrack !== lastFeedId) {
+    var ntr = curTrack(), nid = ntr && ntr.id != null ? String(ntr.id) : null;
+    if (sbTrack !== nid) {
+      if (isInit(u8) && (G.nextTrack !== sbTrack || G.nextSb !== sb)) {
+        BP.send({ type: "nexttrack", track: sbTrack, fresh: G.nextTrack === sbTrack });
+        G.nextTrack = sbTrack; G.nextSb = sb;
+        bpLog("next track " + sbTrack + " queued behind " + lastFeedId);
+      }
+      if (G.nextTrack === sbTrack && G.nextSb === sb) BP.send({ type: "feednext", track: sbTrack, data: u8.slice(0) });
+      return;
+    }
+  }
   if (isInit(u8)) {
     G.lastInit = u8.slice(0);
     // Carry the transport state. The main process used to assume a new track meant "playing", but this
@@ -97,6 +133,7 @@ function onSegment(u8) {
       if (!id || id !== lastFeedId || posMs() < 1500) {
         lastFeedId = id;
         lastLoadAt = Date.now();
+        G.nextTrack = null; G.nextSb = null; // a fresh stream replaces everything, a queued next track included
         BP.send({ type: "newtrack", playing: isPlaying() });
         BP.feed(u8.slice(0));
       }
@@ -133,7 +170,35 @@ function bpShapeWatch(sb) {
     } catch (e) {}
   });
 }
+// Which track a stream belongs to. Qobuz's player asks file/url?track_id=N right before it builds the stream
+// for N, the next track's included, so the last file/url names a new SourceBuffer's track better than the
+// store (which still names the playing track then). The hooks outlive instances, so they write to G.
+function noteFileUrl(u) {
+  var m = /\/file\/url\?[^#]*\btrack_id=(\d+)/.exec(String(u || ""));
+  if (m) G.lastFile = { id: m[1], at: Date.now() };
+}
+function hookFileUrl() {
+  try {
+    if (window.fetch && !window.fetch.__qzbpFile) {
+      var of = window.fetch;
+      var wf = function (input) { try { noteFileUrl(typeof input === "string" ? input : (input && input.url)); } catch (e) {} return of.apply(this, arguments); };
+      wf.__qzbpFile = 1; window.fetch = wf;
+    }
+    var XO = window.XMLHttpRequest && XMLHttpRequest.prototype;
+    if (XO && XO.open && !XO.open.__qzbpFile) {
+      var oo = XO.open;
+      var wo = function (method, url) { try { noteFileUrl(url); } catch (e) {} return oo.apply(this, arguments); };
+      wo.__qzbpFile = 1; XO.open = wo;
+    }
+  } catch (e) {}
+}
 function onNewSourceBuffer(sb) {
+  try {
+    if (sb && !sb.__qzbpTrack) {
+      var lf = G.lastFile, st = curTrack();
+      sb.__qzbpTrack = (lf && Date.now() - lf.at < 60000) ? lf.id : (st && st.id != null ? String(st.id) : null);
+    }
+  } catch (e) {}
   // Capped: the player makes a fresh MediaSource (and SourceBuffer) per stream, so over a long session this
   // list retained every one ever created. Only the current track's buffer matters to the endfeed check.
   try { if (sourceBuffers.indexOf(sb) < 0) { sourceBuffers.push(sb); if (sourceBuffers.length > 4) sourceBuffers.splice(0, sourceBuffers.length - 4); } } catch (e) {}
@@ -153,7 +218,7 @@ function tapMse() {
         try {
           var src = buf && buf.buffer ? buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) : buf;
           var sink = window.__QZBP_SINK__;
-          if (sink) sink(new Uint8Array(src));
+          if (sink) sink(new Uint8Array(src), this);
         } catch (e) { }
         return orig.apply(this, arguments);
       };
@@ -205,6 +270,7 @@ function bpLog(m) {
 // rescue it with a scary toast. We do NOT touch the player's buffer anymore. Priming is non-destructive.
 function forceRefeed() {
   if (!G.lastInit) { bpLog("no init segment captured yet - bit-perfect starts on the next track"); return false; }
+  var ftr = curTrack(); if (ftr && ftr.id != null) lastFeedId = String(ftr.id);
   lastLoadAt = Date.now();
   BP.send({ type: "newtrack", playing: isPlaying() });
   BP.feed(G.lastInit.slice(0));
@@ -273,7 +339,13 @@ function posMs() { try { return Q.player.getPositionMs ? Q.player.getPositionMs(
 function loadCurrent() {
   var tr = curTrack(); if (!tr || tr.id == null) return;
   if (!enabled) return;
-  BP.send(isPlaying() ? { type: "play" } : { type: "pause" });
+  BP.send(isPlaying() && mpvOnCurrent() ? { type: "play" } : { type: "pause" });
+}
+// mpv holds a feed for the page's current track. False from a track change until the new track's first
+// segment reaches mpv (or its queued stream is promoted): mpv still holds the PREVIOUS track then.
+function mpvOnCurrent() {
+  var tr = curTrack();
+  return !!(tr && tr.id != null && lastFeedId === String(tr.id));
 }
 
 // THE per-track reset, in one place, keyed on lastTrackId which nothing else writes (enable() only clears
@@ -285,11 +357,26 @@ function loadCurrent() {
 // sees the new id first runs this; the other finds the key already current and does nothing extra.
 function onNewTrack(id) {
   if (!id || id === lastTrackId) return false;
+  // Where the previous track stood when the page moved on: near its end is the natural advance, anything
+  // earlier is a skip (mpv must leave the previous track at once instead of finishing it).
+  var skipped = !(lastDurMs && lastWebMs >= lastDurMs - 3000);
   lastTrackId = id;
   bpStalled = false; lastMpvMs = null; lastSeekAt = 0;
   endedLatch = false; endfeedSent = false;
+  // The page moved on to the track whose stream was queued behind the current one: mpv already has it, so
+  // promote it (main: qzbpPromote) instead of waiting for a fresh init that, for a prefetched stream, never
+  // comes. That is what makes the hand-over gapless.
+  var promoted = enabled && G.nextTrack === id;
+  if (promoted) {
+    BP.send({ type: "promote", track: id, skip: skipped });
+    bpLog("promoted queued track " + id + (skipped ? " (skip)" : " (natural end)"));
+    lastFeedId = id; lastLoadAt = Date.now();
+    G.nextTrack = null; G.nextSb = null;
+  }
   loadCurrent();
-  lastPlaying = null; lastWebMs = posMs(); lastWall = Date.now();
+  // A fresh load is lined up with the web clock by the seek the play edge sends (lastPlaying null). A promoted
+  // track is already playing in mpv, a little ahead of the page at a natural end; that seek jumped it back.
+  lastPlaying = promoted ? isPlaying() : null; lastWebMs = posMs(); lastWall = Date.now();
   return true;
 }
 
@@ -351,6 +438,21 @@ function syncTick() {
   var tr = curTrack(); var id = tr && tr.id != null ? String(tr.id) : null;
   if (onNewTrack(id)) return;
   var playing = isPlaying();
+  // HOLD. Between a track change and the new track's first segment mpv still has the previous track. A play
+  // or a seek sent now lands in THAT track: after a natural end the play-edge seek restarted the previous song
+  // until the new stream arrived, and after a skip the old song kept playing. Keep mpv paused and send no
+  // seek; the new feed starts it (newtrack carries the transport state) and the play edge below then lines
+  // it up. No stream for the new track within HOLD_GIVEUP_MS: the browser plays the track, as on a stall.
+  if (id && !mpvOnCurrent()) {
+    if (holdFor !== id) { holdFor = id; holdSince = Date.now(); BP.send({ type: "pause" }); }
+    else if (playing && !bpStalled && Date.now() - holdSince > HOLD_GIVEUP_MS) {
+      bpLog("no stream for track " + id + " after " + HOLD_GIVEUP_MS + "ms - playing it normally");
+      bpStalled = true; curRate = 0; bpTrue = false; muteWeb(false); renderBadge();
+    }
+    lastWebMs = posMs(); lastWall = Date.now(); lastDurMs = (tr && tr.durationMs) || 0;
+    return;
+  }
+  holdFor = null;
   // Edge-triggered alone is not enough. The sidecar's transport can be moved by things this loop never
   // observed (a newtrack arriving from the MSE tap, a respawn after a mode change, a dropped command), and
   // once the two disagree nothing here would ever notice, because `playing` still matches `lastPlaying`.
@@ -436,6 +538,7 @@ function syncTick() {
       var covered = false;
       try {
         for (var si = 0; si < sourceBuffers.length; si++) {
+          if (sourceBuffers[si].__qzbpTrack && String(sourceBuffers[si].__qzbpTrack) !== lastFeedId) continue; // a queued next track's
           var br = sourceBuffers[si].buffered;
           if (br && br.length && br.end(br.length - 1) * 1000 >= durMs - 700) { covered = true; break; }
         }
@@ -453,7 +556,7 @@ function syncTick() {
       bpLog("paused scrub -> seek " + pm);
     }
   }
-  lastWebMs = pm; lastWall = now;
+  lastWebMs = pm; lastWall = now; lastDurMs = durMs;
   // Fixed-output DACs (hwvol unsupported): the slider cannot drive anything, but mute still can - mirror
   // slider-at-zero onto mpv's stream mute so the one control that CAN work does. mpv's mute is a flag,
   // not a sample multiply, so bit-perfect is untouched while unmuted.
@@ -635,8 +738,11 @@ var offBP = BP.on(function (m) {
       }
     }
   }
-  // mpv's live position: feeds the zero-anchor guard in syncTick and the ended check above.
-  else if (m.type === "position") { lastMpvMs = m.ms; lastMpvAt = Date.now(); if (!bpLive) bpLive = true; }
+  // mpv's live position: feeds __QZBP_AUDIOPOS__, the zero-anchor guard in syncTick and the ended check above.
+  else if (m.type === "position") {
+    if (m.ahead) return; // already the queued next track's clock, not the page's current track's
+    lastMpvMs = m.ms; lastMpvAt = Date.now(); if (!bpLive) bpLive = true;
+  }
   // The sidecar is gone for good. Unmuting once is NOT enough: syncTick re-mutes every 300ms while
   // `!bpStalled`, and hookMedia re-mutes any element created later, so the single muteWeb(false) here was
   // undone within one tick and the user was left in permanent silence - with the badge still reading
@@ -664,6 +770,9 @@ var offBP = BP.on(function (m) {
       if (!stallToldOnce) { stallToldOnce = true; toast("Bit-perfect couldn't play this track - playing normally"); }
     }
   }
+  // A promote found nothing queued for that track (the main side dropped it): start it the old way from the
+  // init we hold; the segments the page appends from here on feed it.
+  else if (m.type === "promotemiss") { bpLog("nothing queued for " + m.track + " - restarting the feed"); if (curTrack() && isPlaying()) forceRefeed(); }
   // Real audio reached mpv, so it is safe to hand the DAC over and silence the web element. Fires per
   // track, and muting is idempotent, so a track change re-arms it without a gap.
   else if (m.type === "live") { bpLive = true; bpStalled = false; if (modeWaitT) { clearTimeout(modeWaitT); modeWaitT = null; } muteWeb(true); if (mode === "off") mode = "shared"; renderBadge(); }
@@ -710,6 +819,7 @@ function enable() {
   // playing normally.
   bpStalled = false;
   lastTrackId = null; lastPlaying = null;
+  G.nextTrack = null; G.nextSb = null;
   lastSentVol = null; // re-arm the one-shot adopt in the hwvol handler
   // Prime mpv with the current track's header (non-destructive). Segments still being appended flow through
   // the tap and bit-perfect engages within a segment; a fully-buffered track quietly waits for the next one.
@@ -727,6 +837,7 @@ function enable() {
 function disable() {
   if (!enabled) return; setBpEnabled(false); setOn(false); syncSettingsButton(); stallToldOnce = false; bpLive = false; bpStalled = false;
   BP.send({ type: "disable" });
+  G.nextTrack = null; G.nextSb = null;
   muteWeb(false);
   mode = "off"; renderBadge(); syncVolUi();
   toast("Bit-perfect off");
@@ -740,6 +851,7 @@ function syncSettingsButton() {
 
 hookMedia(); // install before the first play() so no element ever escapes the registry
 tapMse();    // and before the first appendBuffer, so we always hold the current track's init segment
+hookFileUrl(); // and before the first file/url, so every stream knows its track
 var syncTimer = setInterval(syncTick, 300);
 // Settled track change: route it through the same per-track reset as syncTick. If syncTick already ran it
 // for this id, fall back to the plain loadCurrent this used to do (a transport resend).
@@ -821,7 +933,7 @@ window.__QZBP_DIAG__ = function () {
     sinceSeek: lastSeekAt ? now - lastSeekAt : null,
     sinceLoad: lastLoadAt ? now - lastLoadAt : null,
     endedLatch: endedLatch, bpStalled: bpStalled,
-    feedId: lastFeedId, lastTrackId: lastTrackId, seq: bpSeq,
+    feedId: lastFeedId, nextTrack: G.nextTrack || null, lastTrackId: lastTrackId, seq: bpSeq,
     // The element is the third clock: when it disagrees with both the store and mpv, that is the re-init.
     // buffered RANGES, not just the far end. MEASURED 2026-08-30 on a live stall: the element sat frozen
     // at 53.44s with buffered.end() reporting 120.37s, which reads as "two minutes buffered, why is it
