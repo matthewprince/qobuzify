@@ -230,6 +230,7 @@ function headerPlayBtn() {
   return null;
 }
 function playEntity(path) {
+  rememberQuery();
   hide();
   Q.navigate(path);
   var tries = 0;
@@ -241,7 +242,24 @@ function playEntity(path) {
     else if (tries > 40) clearInterval(iv); // ~6s
   }, 150);
 }
-function go(path) { hide(); Q.navigate(path); }
+function go(path) { rememberQuery(); hide(); Q.navigate(path); }
+// Qobuz's own search history ("search-<user id>" in localStorage, newest first, 20 at most, read again whenever its
+// history list mounts) only grows when a result on ITS search page is clicked. This panel stands in for that page,
+// so picking one of its results records the query the same way; before, the history stayed empty for good.
+function rememberQuery() {
+  var q = String(state.raw || state.q || "").replace(/\s+/g, " ").trim();
+  if (!q) return;
+  try {
+    var uid = Q.getState().user.infos.id;
+    if (uid == null) return;
+    var key = "search-" + uid, list = JSON.parse(localStorage.getItem(key) || "[]");
+    if (!Array.isArray(list)) list = [];
+    var i = list.indexOf(q); if (i > -1) list.splice(i, 1);
+    if (list.length > 19) list.splice(19);
+    list.unshift(q);
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch (e) {}
+}
 function playBtnHTML() { return '<button class="qz-s-play" title="Play" aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button>'; }
 
 // play a specific track, not the album's track 1. no track page either, so: open the album, match the
@@ -265,6 +283,7 @@ function matchTrackRow(rows, title, num) {
 function fireClick(elm) { ["mousedown", "mouseup", "click"].forEach(function (t) { elm.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); }); }
 function playTrack(albumId, title, num) {
   if (!albumId) return;
+  rememberQuery();
   hide(); Q.navigate("/album/" + albumId);
   var tries = 0;
   var iv = setInterval(function () {
