@@ -60,6 +60,11 @@ app.commandLine.appendSwitch("enable-features", enableFeatures.join(","));
 const DEBUG = !!process.env.QZ_DEBUG;
 
 const PARTITION = "persist:qobuz"; // keep the Qobuz login across runs
+// A plain Chrome user agent, without Electron's "Qobuzify/x Electron/y" tokens. Google refuses to sign
+// anyone in from a browser that calls itself Electron, and a sign-in popup always carries the user agent of
+// the window that opened it (measured on Electron 32: setUserAgent on the popup, at creation or after, never
+// reached its first request), so the app's own default has to be the clean one. Set before any window exists.
+try { app.userAgentFallback = app.userAgentFallback.replace(/\s(Electron|[Qq]obuzify)\/\S+/g, ""); } catch (_) {}
 // Baked at build time by prebuild.js so the packaged app carries no ../ Qobuzify source. The preload
 // reads qz-payload.js directly; VENDORS maps extension id -> filename under ./vendor (empty while
 // lyrics is excluded).
@@ -1527,12 +1532,33 @@ async function createWindow() {
   });
   saveState({ stage: "window-created" });
 
-  // Open external links (Qobuz "open in browser" links, any auth popup, help pages) in the user's real
-  // browser instead of spawning an in-app child window. Besides being the right behaviour, an unhandled
-  // popup window is one more thing that can crash the shell on Linux, so deny it outright.
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  // Open external links (Qobuz "open in browser" links, help pages) in the user's real browser instead of
+  // spawning an in-app child window. Besides being the right behaviour, an unhandled popup window is one
+  // more thing that can crash the shell on Linux, so deny it outright.
+  // EXCEPT sign-in. www.qobuz.com/signin (where the web player sends you to log in) runs Google, Apple and
+  // Facebook sign-in in a popup that hands the result back to the page that opened it (Google's ux_mode
+  // "popup", Apple's usePopup, FB.login). In the real browser that link is gone, so the provider said yes
+  // there and the app's sign-in page waited forever ("loads forever after connecting to Facebook"). Those
+  // popups stay in the app as child windows of the same session, with no preload (none of the bridges), web
+  // security and the sandbox on. Measured on Electron 32: the child gets window.opener, postMessage reaches
+  // the sign-in page, and the preload's globals are undefined in it.
+  const externalOnly = ({ url }) => {
     if (/^https?:/i.test(url)) { try { shell.openExternal(url); } catch (_) {} }
     return { action: "deny" };
+  };
+  const SIGNIN_POPUP = /^https:\/\/(([a-z0-9-]+\.)*facebook\.com|accounts\.google\.com|appleid\.apple\.com)\//i;
+  win.webContents.setWindowOpenHandler((d) => {
+    if (SIGNIN_POPUP.test(d.url || "")) {
+      return { action: "allow", overrideBrowserWindowOptions: {
+        parent: win, width: 520, height: 700, minWidth: 0, minHeight: 0, autoHideMenuBar: true, backgroundColor: "#0d0d10",
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+      } };
+    }
+    return externalOnly(d);
+  });
+  // A popup the provider's page opens in turn (terms, help) goes to the real browser like everything else.
+  win.webContents.on("did-create-window", (child) => {
+    try { child.webContents.setWindowOpenHandler(externalOnly); } catch (_) {}
   });
 
   // window.open is covered above, but a plain main-frame navigation (a target=_self link in Qobuz's
