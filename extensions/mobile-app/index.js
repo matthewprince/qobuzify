@@ -4075,7 +4075,9 @@ var CSS = `
   --qz-play:34px; --qz-skip:26px; --qz-shuf:22px;
   /* chrome heights */
   --nav-h:60px; --mini-h:62px;
-  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+  /* the system bars the app draws under: env() where the WebView reports it (viewport-fit=cover), else the
+     size the Android app hands over as --qz-inset-* (GitHub #15) */
+  --safe-t:max(env(safe-area-inset-top,0px),var(--qz-inset-top,0px)); --safe-b:max(env(safe-area-inset-bottom,0px),var(--qz-inset-bottom,0px));
 }
 
 html.qz-app, html.qz-app body{ overflow:hidden !important; }
@@ -4516,7 +4518,7 @@ html.qz-hide-quality .qz-np__q{ display:none !important; }
 .qz-sheet{ position:fixed; inset:0; z-index:2147483645; display:flex; align-items:flex-end; justify-content:center;
   background:rgba(0,0,0,.5); opacity:0; transition:opacity .2s; }
 .qz-sheet.is-on{ opacity:1; }
-.qz-sheet__card{ width:100%; max-width:520px; margin:0 8px calc(env(safe-area-inset-bottom,0px) + 10px); padding:10px;
+.qz-sheet__card{ width:100%; max-width:520px; margin:0 8px calc(var(--safe-b) + 10px); padding:10px;
   background:linear-gradient(180deg,#16181d,#0d0f13); border:1px solid rgba(255,255,255,.1); border-radius:20px;
   box-shadow:0 -10px 40px rgba(0,0,0,.6); transform:translateY(14px); transition:transform .24s cubic-bezier(.22,.61,.36,1); }
 .qz-sheet.is-on .qz-sheet__card{ transform:translateY(0); }
@@ -4701,7 +4703,7 @@ html.qz-hide-quality .qz-np__q{ display:none !important; }
 .qz-plcreate__go{ flex:0 0 auto; height:44px; padding:0 18px; border-radius:12px; background:#fff; color:#111; font-weight:700; font-size:14px; }
 .qz-plcreate__go:disabled{ opacity:.55; }
 /* create/edit form sheet */
-.qz-pf{ padding:16px 16px calc(env(safe-area-inset-bottom,0px) + 14px); }
+.qz-pf{ padding:16px 16px calc(var(--safe-b) + 14px); }
 .qz-pf__h{ font-size:18px; font-weight:700; color:#fff; padding:2px 2px 14px; }
 .qz-pf__in, .qz-pf__ta{ width:100%; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.08); border-radius:14px; color:#fff; font:inherit; font-size:15px; padding:12px 14px; margin-bottom:10px; }
 .qz-pf__in::placeholder, .qz-pf__ta::placeholder{ color:rgba(255,255,255,.5); }
