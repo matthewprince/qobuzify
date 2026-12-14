@@ -13,7 +13,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 # irm|iex script) rather than fetched as a sibling file, so it is a real tamper anchor: an attacker who
 # swaps the zip on the origin cannot also swap this hash without breaking the signed TLS delivery.
 # tools/build-zip.py rewrites this line on every build.
-$ExpectedZipSha = "D020075B98727AEEAFCE26CFC2FBAEEAAE1F108E144BB6F5C81AFC6862278419"
+$ExpectedZipSha = "8C32B4BA28DB570709C62C8C719A44D5EA4B1F9BBE5EC8A1E13D3970910F68F5"
 
 Write-Host ""
 Write-Host "  Qobuzify " -ForegroundColor Cyan -NoNewline
