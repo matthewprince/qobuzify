@@ -351,7 +351,6 @@ async function qzbpFeedStart() {
   qzbp.curUrl = "http://127.0.0.1:" + port + "/s/" + qzbp.token;
   qzbp.lastPos = { url: qzbp.curUrl, ms: 0 };
   qzbp.eofReached = false; qzbp.aoReloads = 0;
-  qzbp.resolving = 0; qzbp.curFormatId = null;
   bpTrace("feedStart: loadfile issued", { url: qzbp.curUrl });
   mpvLoad(qzbp.curUrl);
   mpvSend(["set_property", "pause", !qzbp.wantPlaying]);
@@ -917,7 +916,7 @@ function qzbpStallCheck() {
     });
   }
   if (!qzbp.enabled || !qzbp.wantPlaying || qzbp.stalled) return;
-  // Tap mode: a clean feed EOF (endfeed landed, mpv drained the track) is the healthy end of a track,
+  // A clean feed EOF (endfeed landed, mpv drained the track) is the healthy end of a track,
   // not a stall - without this, the boundary window between drain and the next init could false-kill
   // bit-perfect on slow connections.
   if (qzbp.eofReached) return;
@@ -1057,10 +1056,9 @@ function mpvSend(cmd) {
   qzbp.reqId += 1;
   try { qzbp.sock.write(JSON.stringify({ command: cmd, request_id: qzbp.reqId }) + "\n"); } catch (_) {}
 }
-// Network read timeout for the loopback feed, set just before each loadfile (it applies when the stream
-// opens). Keep mpv's long default: feed bytes arrive only as fast as the page appends them (10.8s gaps
-// measured), and a short timeout there would reconnect to a server that replays the track from byte 0
-// into a stream expecting the middle.
+// Network read timeout, set just before each loadfile (it applies when the stream opens). Keep the long
+// default: the loopback feed's bytes arrive only as fast as the page appends them (10.8s gaps measured), and
+// a timeout would reconnect to a server that replays the track from byte 0 into a stream expecting the middle.
 function mpvLoad(url) {
   mpvSend(["set_property", "network-timeout", 60]);
   mpvSend(["loadfile", url, "replace"]);
@@ -1119,9 +1117,8 @@ function qzbpReportParams() {
   const gainOk = gain === 1;
   // A lossy source can reach the DAC byte-exact and still not be the lossless file the badge implies.
   // Never call that bit-perfect.
-  // Two independent signals: Qobuz SAID it granted MP3, or mpv MEASURED a float decode (FLAC only ever
-  // decodes to integer s16/s32; measured: 24-bit FLAC -> s32, 16-bit -> s16, MP3 320 -> floatp). The
-  // second one also catches the tap path, where the web player's own quality setting picks the stream.
+  // The signal is mpv MEASURING a float decode (FLAC only ever decodes to integer s16/s32; measured: 24-bit
+  // FLAC -> s32, 16-bit -> s16, MP3 320 -> floatp); the web player's own quality setting picks the stream.
   const lossy = !!(src && /^(float|double)/.test(String(src.format || "")));
   const bitperfect = rateOk && gainOk && !converted && !lossy;
 
@@ -1214,8 +1211,7 @@ function qzbpConnect(s) {
   s.on("error", () => {});
   // Only clear the live handle when it is still THIS socket: a respawn may already own qzbp.sock.
   // The socket dying while ITS mpv lives on (socket file removed, an IPC error) used to be a dead end:
-  // sock went null, every mpvSend became a silent no-op, the direct watchdog bails on a null sock, and
-  // nothing ever reconnected - mpv kept playing whatever it had, deaf to pause/seek/next, until the app
+  // sock went null, every mpvSend became a silent no-op, and nothing ever reconnected - mpv kept playing whatever it had, deaf to pause/seek/next, until the app
   // restarted. Kill that mpv so the exit handler's crash ladder respawns it and replays the current URL at
   // its last position. Not on an intentional stop (enabled is already false there) and not when a newer
   // process already owns the slot.
@@ -1341,10 +1337,9 @@ function qzbpSpawn(mode) {
       if (qzbp.curUrl) {
         mpvLoad(qzbp.curUrl);
         // Restore the position, URL-bound. A crash respawn / mode-change replay used to restart from
-        // 0:00: in direct mode the song audibly restarted for seconds until the drift net caught it, and
-        // in tap mode (which has NO drift net) the sound played the whole rest of the track offset from
-        // the UI and lyrics. lastPos is stamped against the URL it was measured on (or the startMs the
-        // load was issued with), so a stale position can never be applied to a different track.
+        // 0:00, and the tap feed (which has NO drift net) then played the whole rest of the track offset
+        // from the UI and lyrics. lastPos is stamped against the URL it was measured on, so a stale position
+        // can never be applied to a different track.
         if (qzbp.lastPos && qzbp.lastPos.url === qzbp.curUrl && qzbp.lastPos.ms > 1000) {
           mpvSend(["seek", qzbp.lastPos.ms / 1000, "absolute"]);
         }
@@ -1361,7 +1356,7 @@ function qzbpStop() {
   qzrfReset(); // hand the graph clock back to the user's own policy (only if WE forced it)
   if (qzbp.stallTimer) { clearInterval(qzbp.stallTimer); qzbp.stallTimer = null; }
   qzbp.stalled = false;
-  qzbp.eofReached = false; qzbp.lastPos = null; qzbp.resolving = 0; qzbp.curFormatId = null;
+  qzbp.eofReached = false; qzbp.lastPos = null;
   try { if (qzbp.sock) qzbp.sock.end(); } catch (_) {}
   try { if (qzbp.proc) qzbp.proc.kill(); } catch (_) {}
   qzbp.sock = null; qzbp.proc = null; qzbp.mode = "off"; qzbp.curUrl = null;
@@ -1437,7 +1432,6 @@ function qzbpCommand(msg) {
       break;
     case "feed": qzbpFeedChunk(msg.data); break;
     case "endfeed": if (qzbp.feed) { qzbp.feed.done = true; if (qzbp.feed.res) { try { qzbp.feed.res.end(); } catch (_) {} } } break;
-    // Not while a load is in flight; the load that follows applies wantPlaying itself.
     case "play": qzbp.wantPlaying = true; qzbp.resumedAt = Date.now(); mpvSend(["set_property", "pause", false]); break;
     case "pause": qzbp.wantPlaying = false; mpvSend(["set_property", "pause", true]); break;
     case "seek":
@@ -1762,10 +1756,10 @@ app.whenReady().then(async () => {
       try {
         if (!qzbp.enabled) return;
         bpTrace("system resumed");
-        qzbp.resumedAt = Date.now(); qzbp.directIdleAt = 0;
+        qzbp.resumedAt = Date.now();
         qzbpProbe.dirtyAt = Date.now();
         if (qzrf.applied && qzbp.srcParams && qzbp.srcParams.samplerate) { qzrf.rate = -1; qzrfFollow(qzbp.srcParams.samplerate); }
-        if (!qzbp.resolving) mpvSend(["set_property", "pause", !qzbp.wantPlaying]);
+        mpvSend(["set_property", "pause", !qzbp.wantPlaying]);
       } catch (_) {}
     });
   } catch (_) {}

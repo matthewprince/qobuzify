@@ -35,11 +35,9 @@ if (G.lastInit === undefined) G.lastInit = null; // most recent init segment ('f
 function bpEnabled() { try { return enabled || !!G.enabled; } catch (e) { return enabled; } }
 function setBpEnabled(v) { enabled = !!v; try { G.enabled = !!v; } catch (e) {} }
 
-// New user-facing notes go through the shared kit; the local toast stays the fallback for an older runtime.
-function note(msg) {
-  try { if (Q.ui && Q.ui.toast) { Q.ui.toast(msg); return; } } catch (e) {}
-  toast(msg);
-}
+// Leftovers of the removed direct-stream mode; bit-perfect only ever plays the tapped stream now.
+try { localStorage.removeItem("qz-bitperfect:direct"); localStorage.removeItem("qz-bitperfect:directstats"); } catch (e) {}
+var lastMpvMs = null, lastMpvAt = 0; // most recent mpv position report (zero-anchor guard, ended check)
 var mode = "off", curRate = 0, curFmt = "";
 var hwRate = 0;      // rate the DAC is actually clocked at, straight from the kernel
 var bpTrue = false;  // every condition below holds, i.e. the DAC gets the file's own samples
@@ -283,12 +281,12 @@ function loadCurrent() {
 // runtime's settled Q.player.onChange, which usually fires FIRST (~150ms). loadCurrent used to write
 // lastTrackId itself, so when onChange won, syncTick saw no change and this whole reset was skipped: a
 // bpStalled latch from the previous track left the web element unmuted over mpv (the track played twice),
-// and the previous track's spent EOF latch carried over. Whichever path sees the new id first runs
-// this; the other finds the key already current and does nothing extra.
+// and the previous track's mpv position and spent EOF latch carried over. Whichever path
+// sees the new id first runs this; the other finds the key already current and does nothing extra.
 function onNewTrack(id) {
   if (!id || id === lastTrackId) return false;
   lastTrackId = id;
-  bpStalled = false; lastSeekAt = 0;
+  bpStalled = false; lastMpvMs = null; lastSeekAt = 0;
   endedLatch = false; endfeedSent = false;
   loadCurrent();
   lastPlaying = null; lastWebMs = posMs(); lastWall = Date.now();
@@ -364,7 +362,7 @@ function syncTick() {
     lastPlaying = playing;
   }
   // seek detection: a position jump not explained by wall-clock elapsed => user scrubbed. The web clock is
-  // the truth, so mpv follows it (a seek here means "re-feed from this point").
+  // the truth, so mpv follows it.
   //
   // WHY THE GUARDS BELOW EXIST. posMs() is NOT the element's currentTime - it is a wall-clock extrapolation off
   // the Qobuz store's position anchor (base = position.value, plus Date.now()-position.timestamp while
@@ -430,7 +428,7 @@ function syncTick() {
         BP.send({ type: "play" });
       } else bpLog("seek SUPPRESSED jump pm=" + pm + " dur=" + durMs + " sane=" + sane);
     }
-    // Tap mode: announce the feed's clean end once the page has appended the whole track, so mpv gets a
+    // Announce the feed's clean end once the page has appended the whole track, so mpv gets a
     // real EOF instead of blocking forever on the open chunked response. Without this, mpv drains right at
     // the audible end of every track with core-idle=true and stale feed stamps, and a slow next-track init
     // could let the watchdog false-kill bit-perfect at the boundary.
@@ -446,10 +444,9 @@ function syncTick() {
     }
   } else {
     // PAUSED scrub. The jump detector above only runs while playing, so a scrub made during a pause was
-    // invisible: mpv stayed at the old position, lyrics ignored the scrub, and a lyric click seeked
-    // relative to the WRONG offset. While paused the position must not move on its own, so any real change
-    // is a user scrub: seek mpv (it seeks fine while paused) and drop the stale position report so the
-    // lyric clock follows the element until mpv answers.
+    // invisible: mpv stayed at the old position. While paused the position must not move on its own, so
+    // any real change is a user scrub: seek mpv (it seeks fine while paused) and drop the stale position
+    // report until mpv answers.
     if (Math.abs(pm - lastWebMs) > 900 && sane && now - lastSeekAt > 900) {
       lastMpvMs = null;
       BP.send({ type: "seek", ms: pm }); lastSeekAt = now;
@@ -468,8 +465,8 @@ function syncTick() {
     }
   }
   if (reassert === 0) syncVolUi(); // slider element can be recreated; keep the fixed-volume styling on it
-  // Keep it muted while we are still trying or succeeding; once we have given up (stall)
-  // we must stop re-muting, or the fallback to normal playback would be silently undone every tick.
+  // Keep it muted while we are still trying or succeeding; once we have given up (stall) we must stop
+  // re-muting, or the fallback to normal playback would be silently undone every tick.
   if (!bpStalled) muteWeb(true); // element can be recreated on track change
 }
 
@@ -581,7 +578,7 @@ var offBP = BP.on(function (m) {
     // The respawned mpv lost the loaded stream and has to be handed the current track again.
     if (bpLive) {
       bpLive = false;
-      // TAP: do NOT start a fresh init-only feed here. The main process replays the retained feed to the
+      // Do NOT start a fresh init-only feed here. The main process replays the retained feed to the
       // respawned mpv on reconnect (and re-emits 'live' when that feed was already live), so re-feeding
       // just the header REPLACED the good feed with one that never goes live on a fully-appended track -
       // which is how a mid-track output change became silence for the rest of the track. Wait for the
@@ -609,8 +606,8 @@ var offBP = BP.on(function (m) {
       var epm = posMs(); var edur = (etr && etr.durationMs) || 0;
       // JUDGE "ENDED EARLY" BY MPV'S OWN CLOCK, NOT THE WEB CLOCK. epm is the store's anchor, and a
       // starving muted element is exactly when that anchor stops tracking reality - so using it here asks
-      // the broken clock whether the good one is broken. MEASURED 2026-08-23: mpv played a 2:58 track
-      // through to 178.4s (real EOF, speed 1.0, buffer full) while the element crawled to 0:54.
+      // the broken clock whether the good one is broken. MEASURED 2026-08-23: mpv played a
+      // 2:58 track through to 178.4s (real EOF, speed 1.0, buffer full) while the element crawled to 0:54.
       // (edur - epm) was 124s, so this fired, seeked mpv BACK to 54s, and set endedLatch - mpv then raced
       // to EOF again with the latch spent, and sat in keep-open pause producing silence for the rest of
       // the track. mpv had done nothing wrong; it finished the song.
@@ -638,7 +635,7 @@ var offBP = BP.on(function (m) {
       }
     }
   }
-  // mpv's live position. Feeds the zero-anchor guard / ended-early checks in syncTick.
+  // mpv's live position: feeds the zero-anchor guard in syncTick and the ended check above.
   else if (m.type === "position") { lastMpvMs = m.ms; lastMpvAt = Date.now(); if (!bpLive) bpLive = true; }
   // The sidecar is gone for good. Unmuting once is NOT enough: syncTick re-mutes every 300ms while
   // `!bpStalled`, and hookMedia re-mutes any element created later, so the single muteWeb(false) here was
@@ -716,6 +713,7 @@ function enable() {
   lastSentVol = null; // re-arm the one-shot adopt in the hwvol handler
   // Prime mpv with the current track's header (non-destructive). Segments still being appended flow through
   // the tap and bit-perfect engages within a segment; a fully-buffered track quietly waits for the next one.
+  lastMpvMs = null;
   var primed = (curTrack() && isPlaying()) ? forceRefeed() : false;
   // Per-track reset for the current track (lastTrackId was cleared above, so this always runs when there
   // is a track), which also loads it. Baselining lastWebMs/lastWall here matters: they are frozen from
@@ -744,7 +742,7 @@ hookMedia(); // install before the first play() so no element ever escapes the r
 tapMse();    // and before the first appendBuffer, so we always hold the current track's init segment
 var syncTimer = setInterval(syncTick, 300);
 // Settled track change: route it through the same per-track reset as syncTick. If syncTick already ran it
-// for this id, fall back to the plain transport resend.
+// for this id, fall back to the plain loadCurrent this used to do (a transport resend).
 var offChange = Q.player.onChange ? Q.player.onChange(function () {
   if (!enabled) return;
   var tr = curTrack(), id = tr && tr.id != null ? String(tr.id) : null;
@@ -848,9 +846,10 @@ window.__QZBP_DIAG__ = function () {
         cur: Math.round(cur * 1000), dur: isFinite(el.duration) ? Math.round(el.duration * 1000) : 0,
         paused: !!el.paused, seeking: !!el.seeking, ready: el.readyState, net: el.networkState,
         conn: !!el.isConnected, err: (el.error && el.error.code) || null,
-        // A rebuild makes a FRESH element, and a fresh element is not muted until we mute it - so an
-        // unmuted element here means the page is audibly playing over the top of mpv. Cheap to record,
-        // and it is the difference between "the UI restarted" and "you heard it restart".
+        // mpv is the sink and the web element is supposed to be silent. A rebuild makes a
+        // FRESH element, and a fresh element is not muted until we mute it - so an unmuted element here
+        // means the page is audibly playing the track from 0 over the top of mpv. Cheap to record, and it
+        // is the difference between "the UI restarted" and "you heard it restart".
         muted: !!el.muted, vol: el.volume,
         buf: ranges.length ? ranges[ranges.length - 1][1] : 0,
         ranges: ranges, inRange: inRange, gapTo: gapTo
