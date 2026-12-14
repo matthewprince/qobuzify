@@ -5,7 +5,7 @@ name: Build desktop apps
 # - push tag v*:       full build, publishes a GitHub Release with all installers.
 #
 # All three runners are free with no minute cap because this repo is public. If a
-# faster macOS build is ever wanted, swap the macos-14 runner below for a WarpBuild
+# faster macOS build is ever wanted, swap the macos-15 runner below for a WarpBuild
 # label (e.g. warp-macos-latest-arm64); nothing else changes.
 
 on:
@@ -64,7 +64,7 @@ jobs:
             args: "--linux"
           - os: windows-latest
             args: "--win"
-          - os: macos-14
+          - os: macos-15
             args: "--mac --universal"
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +111,7 @@ jobs:
         run: npm run prebuild
 
       - name: Build installers
-        if: matrix.os != 'macos-14'
+        if: matrix.os != 'macos-15'
         working-directory: wrapper
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -124,7 +124,7 @@ jobs:
       # unchanged. Signing can't be done in afterPack (it runs per-arch before the universal merge). Best-effort:
       # without the secret, or if any signing step fails, this ships the unsigned build exactly as before.
       - name: Build installers (macOS, signed)
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-15'
         working-directory: wrapper
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
